@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var permButton: Button
     private lateinit var toggleButton: Button
     private lateinit var hideButton: Button
+    private lateinit var statsButton: Button
     private lateinit var settings: Settings
 
     private fun dp(v: Float) = Style.dp(this, v).toInt()
@@ -68,6 +69,10 @@ class MainActivity : Activity() {
                 postDelayed({ refresh() }, 400)
             }
         }
+        statsButton = makeButton().apply {
+            text = "Battery stats (charging speed, power use)"
+            setOnClickListener { startActivity(Intent(this@MainActivity, BatteryActivity::class.java)) }
+        }
         status = text("", 14f, Style.TEXT_DIM)
 
         val content = LinearLayout(this).apply {
@@ -89,6 +94,7 @@ class MainActivity : Activity() {
             addView(permButton, lp(top = 28f, height = 52f))
             addView(toggleButton, lp(top = 12f, height = 52f))
             addView(hideButton, lp(top = 12f, height = 52f))
+            addView(statsButton, lp(top = 12f, height = 52f))
             addView(status, lp(top = 16f))
 
             addView(header("Settings"), lp(top = 32f))

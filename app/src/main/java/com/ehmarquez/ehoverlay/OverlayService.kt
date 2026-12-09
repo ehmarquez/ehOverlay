@@ -35,6 +35,7 @@ class OverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var reader: TempReader
     private lateinit var settings: Settings
+    private lateinit var batteryReader: BatteryReader
     private val history = TempHistory()
     private val handler = Handler(Looper.getMainLooper())
     private val historyFile by lazy { File(filesDir, HISTORY_FILE) }
@@ -53,6 +54,7 @@ class OverlayService : Service() {
         override fun run() {
             val s = reader.read()
             history.add(s)
+            BatteryStore.record(batteryReader.read())
             if (!hidden) {
                 pill.update(s)
                 if (isExpanded) refreshExpanded()
@@ -60,6 +62,8 @@ class OverlayService : Service() {
             val now = System.currentTimeMillis()
             if (now - lastSave > SAVE_MS) {
                 history.save(historyFile)
+                BatteryStore.save()
+                batteryReader.saveVotes()
                 lastSave = now
             }
             handler.postDelayed(this, if (hidden) settings.hiddenSec * 1000L else Settings.VISIBLE_MS)
@@ -73,6 +77,8 @@ class OverlayService : Service() {
         wm = getSystemService(WindowManager::class.java)!!
         reader = TempReader(this)
         settings = Settings(this)
+        batteryReader = BatteryReader(this, settings)
+        BatteryStore.init(filesDir)
         hidden = false
     }
 
@@ -115,6 +121,8 @@ class OverlayService : Service() {
         if (::settings.isInitialized) settings.prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         if (::root.isInitialized) {
             history.save(historyFile)
+            BatteryStore.stop()
+            batteryReader.saveVotes()
             if (root.isAttachedToWindow) wm.removeView(root)
         }
         running = false
