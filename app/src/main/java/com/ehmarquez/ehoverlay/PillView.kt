@@ -7,12 +7,15 @@ import android.graphics.RectF
 import android.view.View
 
 /**
- * Compact view: a ring gauge for battery temperature, the battery value, and the CPU value
- * when the phone exposes it. Tap to expand.
+ * Compact view: a ring gauge for the first selected reading, then one value column per selected
+ * reading that this phone can provide. Scaled by the size setting (100% = original size).
  */
 class PillView(context: Context) : View(context) {
 
     private var sample: TempSample? = null
+    private var items: List<Sensor> = Sensor.values().toList()
+    private var vis: List<Sensor> = items
+    private var scale = 1f
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Style.BG }
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -38,59 +41,78 @@ class PillView(context: Context) : View(context) {
 
     private fun dp(v: Float) = Style.dp(context, v)
 
-    fun update(s: TempSample) {
-        val oldCpu = sample?.cpu?.isNaN()
-        sample = s
-        if (oldCpu != s.cpu.isNaN()) requestLayout()
+    /** Applies which readings to show and the size (percent of the original). */
+    fun configure(items: List<Sensor>, sizePct: Int) {
+        this.items = items
+        scale = sizePct / 100f
+        recompute()
+        requestLayout()
         invalidate()
     }
 
-    private val hasCpu get() = sample?.cpu?.isNaN() == false
+    fun update(s: TempSample) {
+        sample = s
+        val before = vis.size
+        recompute()
+        if (vis.size != before) requestLayout()
+        invalidate()
+    }
+
+    /** Selected readings the phone can actually provide (before the first reading, all selected). */
+    private fun recompute() {
+        val s = sample
+        val avail = if (s == null) items else items.filter { !s.value(it).isNaN() }
+        vis = if (avail.isEmpty()) items.take(1) else avail
+    }
+
+    private fun baseWidth() = dp(44f + 2f + 58f * vis.size + 8f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = dp(if (hasCpu) 168f else 112f)
-        setMeasuredDimension(w.toInt(), dp(44f).toInt())
+        setMeasuredDimension((baseWidth() * scale).toInt(), (dp(44f) * scale).toInt())
     }
 
     override fun onDraw(c: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = width / scale
+        val h = height / scale
+        c.save()
+        c.scale(scale, scale)
+
         val r = h / 2f
         rect.set(dp(0.5f), dp(0.5f), w - dp(0.5f), h - dp(0.5f))
         c.drawRoundRect(rect, r, r, bg)
         c.drawRoundRect(rect, r, r, edge)
 
         val s = sample
-        val bat = s?.battery ?: Float.NaN
-        val batColor = Style.batteryColor(bat)
+        val first = vis.first()
+        val firstVal = s?.value(first) ?: Float.NaN
+        val firstColor = first.color(firstVal)
 
-        // Ring gauge: 20°C..50°C mapped onto 300° of arc.
+        // Ring gauge for the first reading.
         val cx = r
         val cy = r
         val rr = r - dp(8f)
         rect.set(cx - rr, cy - rr, cx + rr, cy + rr)
         c.drawArc(rect, 120f, 300f, false, ringTrack)
-        if (!bat.isNaN()) {
-            val frac = ((bat - 20f) / 30f).coerceIn(0.03f, 1f)
-            ring.color = batColor
+        if (!firstVal.isNaN()) {
+            val frac = ((firstVal - first.ringLo) / (first.ringHi - first.ringLo)).coerceIn(0.03f, 1f)
+            ring.color = firstColor
             c.drawArc(rect, 120f, 300f * frac, false, ring)
         }
-        ringText.color = batColor
-        c.drawText("BAT", cx, cy + dp(3f), ringText)
+        ringText.color = firstColor
+        c.drawText(first.short, cx, cy + dp(3f), ringText)
 
-        // Battery value.
+        // One column per reading.
         var x = h + dp(2f)
-        c.drawText("BATTERY", x, dp(16f), small)
-        big.color = Style.TEXT
-        c.drawText(Style.fmt(bat), x, dp(34f), big)
-
-        if (hasCpu) {
+        for ((i, sensor) in vis.withIndex()) {
+            val v = s?.value(sensor) ?: Float.NaN
+            if (i > 0) {
+                dot.color = Style.GRID
+                c.drawRect(x - dp(8f), dp(12f), x - dp(7f), h - dp(12f), dot)
+            }
+            c.drawText(sensor.label, x, dp(16f), small)
+            big.color = if (i == 0) Style.TEXT else sensor.color(v)
+            c.drawText(Style.fmt(v, sensor.decimals), x, dp(34f), big)
             x += dp(58f)
-            dot.color = Style.GRID
-            c.drawRect(x - dp(8f), dp(12f), x - dp(7f), h - dp(12f), dot)
-            c.drawText("CPU", x, dp(16f), small)
-            big.color = Style.cpuColor(s!!.cpu)
-            c.drawText(Style.fmt(s.cpu, 0), x, dp(34f), big)
         }
 
         // System thermal status dot at the right edge.
@@ -99,5 +121,6 @@ class PillView(context: Context) : View(context) {
             dot.color = Style.statusColor(status)
             c.drawCircle(w - dp(12f), dp(12f), dp(3f), dot)
         }
+        c.restore()
     }
 }

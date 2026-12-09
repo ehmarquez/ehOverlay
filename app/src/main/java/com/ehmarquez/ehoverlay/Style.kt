@@ -13,6 +13,7 @@ object Style {
     val GRID = Color.argb(40, 255, 255, 255)
     val BATTERY = Color.rgb(64, 214, 255)   // cyan
     val CPU = Color.rgb(255, 122, 89)       // coral
+    val SKIN = Color.rgb(190, 140, 255)     // violet
 
     val COOL = Color.rgb(72, 230, 160)
     val WARM = Color.rgb(255, 196, 64)
@@ -36,6 +37,14 @@ object Style {
         t.isNaN() -> TEXT_DIM
         t < 60f -> COOL
         t < 75f -> WARM
+        else -> HOT
+    }
+
+    /** Colour for a device surface (skin) temperature. */
+    fun skinColor(t: Float): Int = when {
+        t.isNaN() -> TEXT_DIM
+        t < 38f -> COOL
+        t < 42f -> WARM
         else -> HOT
     }
 
