@@ -1,5 +1,6 @@
 package com.ehmarquez.ehoverlay
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -8,6 +9,8 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -20,6 +23,20 @@ import kotlin.math.min
 class ExpandedView(context: Context) : View(context) {
 
     private var samples: List<TempSample> = emptyList()
+
+    /** Short description of where the CPU number comes from, shown under the CPU stat. */
+    var cpuSource: String = ""
+
+    // Update animation: the newest point glides from where the previous one was.
+    private var prevLast: TempSample? = null
+    private var animFrac = 1f
+    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 700
+        interpolator = DecelerateInterpolator(1.6f)
+        addUpdateListener { animFrac = it.animatedValue as Float; invalidate() }
+    }
+    private var dispLo = Float.NaN
+    private var dispHi = Float.NaN
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Style.BG }
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -55,8 +72,38 @@ class ExpandedView(context: Context) : View(context) {
     private fun dp(v: Float) = Style.dp(context, v)
 
     fun update(history: List<TempSample>) {
+        val shownLast = shownSamples().lastOrNull()
+        val grew = history.size > samples.size || (history.lastOrNull()?.time != samples.lastOrNull()?.time)
         samples = history
-        invalidate()
+        if (grew && shownLast != null && history.size >= 2) {
+            prevLast = shownLast
+            animator.cancel()
+            animFrac = 0f
+            animator.start()
+        } else {
+            invalidate()
+        }
+    }
+
+    private fun lerp(a: Float, b: Float, f: Float) = when {
+        a.isNaN() -> b
+        b.isNaN() -> a
+        else -> a + (b - a) * f
+    }
+
+    /** The samples as currently drawn: all of them, with the newest one mid-glide. */
+    private fun shownSamples(): List<TempSample> {
+        val last = samples.lastOrNull() ?: return samples
+        val prev = prevLast
+        if (prev == null || animFrac >= 1f || samples.size < 2) return samples
+        val f = animFrac
+        val mid = TempSample(
+            time = prev.time + ((last.time - prev.time) * f).toLong(),
+            battery = lerp(prev.battery, last.battery, f),
+            cpu = lerp(prev.cpu, last.cpu, f),
+            thermalStatus = last.thermalStatus,
+        )
+        return samples.dropLast(1) + mid
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -74,8 +121,9 @@ class ExpandedView(context: Context) : View(context) {
         c.drawRoundRect(rect, dp(18f), dp(18f), bg)
         c.drawRoundRect(rect, dp(18f), dp(18f), edge)
 
-        val last = samples.lastOrNull()
-        val hasCpu = samples.any { !it.cpu.isNaN() }
+        val shown = shownSamples()
+        val last = shown.lastOrNull()
+        val hasCpu = shown.any { !it.cpu.isNaN() }
 
         // Header.
         c.drawText("TEMPERATURE", pad, dp(24f), title)
@@ -107,6 +155,10 @@ class ExpandedView(context: Context) : View(context) {
         drawStat(c, pad, dp(44f), "BATTERY", Style.BATTERY, samples.map { it.battery }, Style::batteryColor)
         if (hasCpu) {
             drawStat(c, w / 2f + dp(4f), dp(44f), "CPU", Style.CPU, samples.map { it.cpu }, Style::cpuColor)
+            if (cpuSource.isNotEmpty()) {
+                small.color = Style.TEXT_DIM
+                c.drawText(cpuSource, w / 2f + dp(4f), dp(94f), small)
+            }
         } else {
             small.color = Style.TEXT_DIM
             c.drawText("CPU sensor not readable", w / 2f + dp(4f), dp(58f), small)
@@ -118,7 +170,7 @@ class ExpandedView(context: Context) : View(context) {
         val top = dp(100f)
         val right = w - pad
         val bottom = h - dp(24f)
-        drawChart(c, left, top, right, bottom, hasCpu)
+        drawChart(c, shown, left, top, right, bottom, hasCpu)
     }
 
     private fun drawStat(
@@ -140,7 +192,7 @@ class ExpandedView(context: Context) : View(context) {
         }
     }
 
-    private fun drawChart(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, hasCpu: Boolean) {
+    private fun drawChart(c: Canvas, samples: List<TempSample>, left: Float, top: Float, right: Float, bottom: Float, hasCpu: Boolean) {
         val all = samples.flatMap { listOfNotNull(it.battery.takeIf { v -> !v.isNaN() }, it.cpu.takeIf { v -> !v.isNaN() }) }
         if (samples.size < 2 || all.isEmpty()) {
             small.color = Style.TEXT_DIM
@@ -149,9 +201,16 @@ class ExpandedView(context: Context) : View(context) {
             small.textAlign = Paint.Align.LEFT
             return
         }
-        var lo = floor((all.min() - 1f) / 5f) * 5f
-        var hi = ceil((all.max() + 1f) / 5f) * 5f
-        if (hi - lo < 10f) hi = lo + 10f
+        val targetLo = floor((all.min() - 1f) / 5f) * 5f
+        var targetHi = ceil((all.max() + 1f) / 5f) * 5f
+        if (targetHi - targetLo < 10f) targetHi = targetLo + 10f
+        // Ease the Y range toward its target so the grid doesn't snap when the range changes.
+        if (dispLo.isNaN()) { dispLo = targetLo; dispHi = targetHi }
+        dispLo += (targetLo - dispLo) * 0.2f
+        dispHi += (targetHi - dispHi) * 0.2f
+        if (abs(targetLo - dispLo) > 0.02f || abs(targetHi - dispHi) > 0.02f) postInvalidateOnAnimation()
+        val lo = dispLo
+        val hi = dispHi
         val steps = 4
         val t0 = samples.first().time
         val t1 = max(samples.last().time, t0 + 1)
@@ -176,47 +235,56 @@ class ExpandedView(context: Context) : View(context) {
         c.drawText("now", right, bottom + dp(15f), small)
         small.textAlign = Paint.Align.LEFT
 
-        if (hasCpu) drawSeries(c, { it.cpu }, Style.CPU, ::xOf, ::yOf, bottom, false)
-        drawSeries(c, { it.battery }, Style.BATTERY, ::xOf, ::yOf, bottom, true)
+        if (hasCpu) drawSeries(c, samples, { it.cpu }, Style.CPU, ::xOf, ::yOf, bottom, false)
+        drawSeries(c, samples, { it.battery }, Style.BATTERY, ::xOf, ::yOf, bottom, true)
     }
 
     private fun drawSeries(
-        c: Canvas, pick: (TempSample) -> Float, color: Int,
+        c: Canvas, samples: List<TempSample>, pick: (TempSample) -> Float, color: Int,
         xOf: (Long) -> Float, yOf: (Float) -> Float, bottom: Float, withFill: Boolean,
     ) {
-        path.reset(); fillPath.reset()
-        var started = false
-        var firstX = 0f
-        var lastX = 0f
-        var minY = bottom
-        // Downsample to roughly one point per pixel column.
-        val stride = max(1, samples.size / max(1, width))
-        for (i in samples.indices step stride) {
-            val s = samples[i]
-            val v = pick(s)
+        // Downsample to roughly one point per 2px so long histories stay cheap and smooth.
+        val stride = max(1, samples.size / max(1, width / 2))
+        val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+        for (i in samples.indices) {
+            if (i % stride != 0 && i != samples.lastIndex) continue
+            val v = pick(samples[i])
             if (v.isNaN()) continue
-            val x = xOf(s.time)
-            val y = yOf(v)
-            minY = min(minY, y)
-            if (!started) {
-                path.moveTo(x, y); fillPath.moveTo(x, bottom); fillPath.lineTo(x, y)
-                firstX = x; started = true
-            } else {
-                path.lineTo(x, y); fillPath.lineTo(x, y)
-            }
-            lastX = x
+            xs.add(xOf(samples[i].time)); ys.add(yOf(v))
         }
-        if (!started) return
+        val n = xs.size
+        if (n == 0) return
+
+        path.reset(); fillPath.reset()
+        path.moveTo(xs[0], ys[0])
+        // Catmull-Rom spline as cubic Béziers; control-point heights are clamped between the
+        // neighbouring points so the curve never overshoots a reading.
+        for (i in 0 until n - 1) {
+            val x0 = xs[max(i - 1, 0)]; val y0 = ys[max(i - 1, 0)]
+            val x1 = xs[i]; val y1 = ys[i]
+            val x2 = xs[i + 1]; val y2 = ys[i + 1]
+            val x3 = xs[min(i + 2, n - 1)]; val y3 = ys[min(i + 2, n - 1)]
+            val lowY = min(y1, y2); val highY = max(y1, y2)
+            val c1x = x1 + (x2 - x0) / 6f
+            val c1y = (y1 + (y2 - y0) / 6f).coerceIn(lowY, highY)
+            val c2x = x2 - (x3 - x1) / 6f
+            val c2y = (y2 - (y3 - y1) / 6f).coerceIn(lowY, highY)
+            path.cubicTo(c1x, c1y, c2x, c2y, x2, y2)
+        }
         if (withFill) {
-            fillPath.lineTo(lastX, bottom); fillPath.lineTo(firstX, bottom); fillPath.close()
+            fillPath.set(path)
+            fillPath.lineTo(xs[n - 1], bottom); fillPath.lineTo(xs[0], bottom); fillPath.close()
             fill.shader = LinearGradient(
-                0f, minY, 0f, bottom,
+                0f, ys.min(), 0f, bottom,
                 (color and 0x00FFFFFF) or (0x55 shl 24), color and 0x00FFFFFF, Shader.TileMode.CLAMP,
             )
             c.drawPath(fillPath, fill)
         }
         line.color = color
         c.drawPath(path, line)
+        // Marker on the live end of the line.
+        chip.color = color
+        c.drawCircle(xs[n - 1], ys[n - 1], dp(3f), chip)
     }
 
     private fun durationLabel(ms: Long): String {

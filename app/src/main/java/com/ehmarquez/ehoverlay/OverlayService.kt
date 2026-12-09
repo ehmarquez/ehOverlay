@@ -46,7 +46,7 @@ class OverlayService : Service() {
             val s = reader.read()
             history.add(s)
             pill.update(s)
-            if (isExpanded) expanded.update(history.snapshot())
+            if (isExpanded) { expanded.cpuSource = reader.cpuSource; expanded.update(history.snapshot()) }
             handler.postDelayed(this, SAMPLE_MS)
         }
     }
@@ -142,7 +142,7 @@ class OverlayService : Service() {
             return
         }
         isExpanded = !isExpanded
-        if (isExpanded) expanded.update(history.snapshot())
+        if (isExpanded) { expanded.cpuSource = reader.cpuSource; expanded.update(history.snapshot()) }
         pill.visibility = if (isExpanded) View.GONE else View.VISIBLE
         expanded.visibility = if (isExpanded) View.VISIBLE else View.GONE
         root.post { clampToScreen() }

@@ -27,7 +27,7 @@ data class TempSample(
 class TempReader(private val context: Context) {
 
     private val powerManager = context.getSystemService(PowerManager::class.java)
-    private var cpuZones: List<File>? = null
+    private var cpuZones: List<Zone>? = null
 
     fun read(): TempSample = TempSample(
         time = System.currentTimeMillis(),
@@ -45,28 +45,54 @@ class TempReader(private val context: Context) {
     private fun readThermalStatus(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) powerManager?.currentThermalStatus ?: -1 else -1
 
-    /** Hottest readable CPU/SoC thermal zone. */
+    /** What the CPU number is made of, e.g. "avg of 8 cpu zones". Empty when nothing is readable. */
+    @Volatile
+    var cpuSource: String = ""
+        private set
+
+    private var cpuEma = Float.NaN
+
+    /**
+     * Average of the per-core CPU thermal zones (cpu-0-0-usr, mtktscpu, ...), which is how most
+     * hardware-info apps arrive at one "CPU" figure. Falls back to SoC-level zones, then nothing.
+     */
     private fun readCpu(): Float {
         val zones = cpuZones ?: findCpuZones().also { cpuZones = it }
-        var max = Float.NaN
-        for (f in zones) {
-            val t = readZone(f)
-            if (!t.isNaN() && (max.isNaN() || t > max)) max = t
-        }
-        return max
+        val temps = zones.mapNotNull { z -> readZone(z.file).takeIf { !it.isNaN() } }
+        if (temps.isEmpty()) return Float.NaN
+        val avg = temps.sum() / temps.size
+        // Light smoothing so a single noisy sample doesn't jump the display.
+        cpuEma = if (cpuEma.isNaN()) avg else cpuEma + 0.5f * (avg - cpuEma)
+        return cpuEma
     }
 
-    private fun findCpuZones(): List<File> {
+    private class Zone(val type: String, val file: File)
+
+    private fun findCpuZones(): List<Zone> {
         val root = File("/sys/class/thermal")
         val dirs = root.listFiles { f -> f.name.startsWith("thermal_zone") } ?: return emptyList()
-        val readable = dirs.mapNotNull { dir ->
+        val readable = dirs.sortedBy { it.name }.mapNotNull { dir ->
             val type = runCatching { File(dir, "type").readText().trim().lowercase() }.getOrNull()
                 ?: return@mapNotNull null
             val temp = File(dir, "temp")
-            if (readZone(temp).isNaN()) null else type to temp
+            if (readZone(temp).isNaN()) null else Zone(type, temp)
         }
-        val cpuLike = readable.filter { (type, _) -> CPU_KEYWORDS.any { type.contains(it) } }
-        return cpuLike.map { it.second }
+        // Tier 1: individual CPU core / cluster sensors. "-step" zones are virtual throttling
+        // zones and gpu/npu zones are not CPU.
+        val cores = readable.filter { z ->
+            CORE_REGEX.containsMatchIn(z.type) && !z.type.contains("step") && !z.type.contains("gpu")
+        }
+        if (cores.isNotEmpty()) {
+            cpuSource = "avg of ${cores.size} cpu sensor${if (cores.size == 1) "" else "s"}"
+            return cores
+        }
+        // Tier 2: SoC-level sensors.
+        val soc = readable.filter { z -> SOC_KEYWORDS.any { z.type.contains(it) } && !z.type.contains("gpu") }
+        if (soc.isNotEmpty()) {
+            cpuSource = "avg of ${soc.size} soc sensor${if (soc.size == 1) "" else "s"}"
+            return soc
+        }
+        return emptyList()
     }
 
     private fun readZone(f: File): Float {
@@ -77,7 +103,8 @@ class TempReader(private val context: Context) {
     }
 
     companion object {
-        private val CPU_KEYWORDS = listOf("cpu", "soc", "tsens", "mtktscpu", "cluster", "big", "little", "apc", "kryo", "gold", "silver")
+        private val CORE_REGEX = Regex("^(cpu|cpuss|mtktscpu|cpu_thermal|big|mid|little|apc|kryo|gold|silver|cluster)")
+        private val SOC_KEYWORDS = listOf("soc", "tsens", "mtk", "ap_ntc", "ap-therm")
 
         fun thermalLabel(status: Int): String = when (status) {
             0 -> "Cool"
