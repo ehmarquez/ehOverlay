@@ -1,0 +1,293 @@
+package com.ehmarquez.ehoverlay
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings as AndroidSettings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+
+/** Setup screen: overlay permission, start / hide / stop, and all settings. */
+class MainActivity : Activity() {
+
+    private lateinit var status: TextView
+    private lateinit var permButton: Button
+    private lateinit var toggleButton: Button
+    private lateinit var hideButton: Button
+    private lateinit var settings: Settings
+
+    private fun dp(v: Float) = Style.dp(this, v).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        settings = Settings(this)
+        window.setBackgroundDrawable(ColorDrawable(BG))
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+
+        permButton = makeButton().apply {
+            setOnClickListener {
+                startActivity(
+                    Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                )
+            }
+        }
+        toggleButton = makeButton().apply {
+            setOnClickListener {
+                if (OverlayService.running) {
+                    startService(Intent(this@MainActivity, OverlayService::class.java).setAction(OverlayService.ACTION_STOP))
+                } else {
+                    startForegroundService(Intent(this@MainActivity, OverlayService::class.java))
+                }
+                postDelayed({ refresh() }, 400)
+            }
+        }
+        hideButton = makeButton().apply {
+            setOnClickListener {
+                val action = if (OverlayService.hidden) OverlayService.ACTION_SHOW else OverlayService.ACTION_HIDE
+                startService(Intent(this@MainActivity, OverlayService::class.java).setAction(action))
+                postDelayed({ refresh() }, 400)
+            }
+        }
+        status = text("", 14f, Style.TEXT_DIM)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24f), dp(40f), dp(24f), dp(32f))
+            addView(TextView(this@MainActivity).apply {
+                text = "ehOverlay"
+                typeface = Style.BOLD
+                setTextColor(Style.TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
+            })
+            addView(
+                text(
+                    "Live phone temperatures in a floating pill. The chart keeps up to the last hour, " +
+                        "even while the overlay is hidden.", 15f, Style.TEXT_DIM,
+                ),
+                lp(top = 8f),
+            )
+            addView(permButton, lp(top = 28f, height = 52f))
+            addView(toggleButton, lp(top = 12f, height = 52f))
+            addView(hideButton, lp(top = 12f, height = 52f))
+            addView(status, lp(top = 16f))
+
+            addView(header("Settings"), lp(top = 32f))
+
+            val reader = TempReader(this@MainActivity)
+            val skinOk = reader.skinAvailable()
+            addView(label("Pill shows"), lp(top = 12f))
+            addView(sensorChecks(settings.pillItems, skinOk) { settings.pillItems = it }, lp())
+            addView(label("Chart plots (up to ${Settings.MAX_ITEMS})"), lp(top = 16f))
+            addView(sensorChecks(settings.chartItems, skinOk) { settings.chartItems = it }, lp())
+
+            addView(label("Chart time window"), lp(top = 16f))
+            addView(
+                radioRow(Settings.WINDOWS, "m", settings.windowMin) { settings.windowMin = it },
+                lp(),
+            )
+            addView(hint("The app always records the last 60 minutes; this only changes what the chart shows."), lp())
+
+            addView(label("Recording interval while hidden"), lp(top = 16f))
+            addView(
+                radioRow(Settings.INTERVALS, "s", settings.hiddenSec) { settings.hiddenSec = it },
+                lp(),
+            )
+            addView(hint("While the overlay is showing it records every 2s. A longer interval uses less battery."), lp())
+
+            val sizeLabel = label("Pill size: ${settings.sizePct}%")
+            addView(sizeLabel, lp(top = 16f))
+            addView(SeekBar(this@MainActivity).apply {
+                max = Settings.SIZE_MAX - Settings.SIZE_MIN
+                progress = settings.sizePct - Settings.SIZE_MIN
+                progressTintList = ColorStateList.valueOf(Style.BATTERY)
+                thumbTintList = ColorStateList.valueOf(Style.BATTERY)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                        val pct = p + Settings.SIZE_MIN
+                        sizeLabel.text = "Pill size: $pct%"
+                        if (fromUser) settings.sizePct = pct
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar) {}
+                    override fun onStopTrackingTouch(sb: SeekBar) {}
+                })
+            }, lp(top = 4f))
+            addView(hint("100% is the original size."), lp())
+
+            addView(makeButton().apply {
+                text = "Clear history"
+                setOnClickListener {
+                    if (OverlayService.running) {
+                        startService(Intent(this@MainActivity, OverlayService::class.java).setAction(OverlayService.ACTION_CLEAR))
+                    } else {
+                        File(filesDir, OverlayService.HISTORY_FILE).delete()
+                    }
+                    Toast.makeText(this@MainActivity, "History cleared", Toast.LENGTH_SHORT).show()
+                }
+            }, lp(top = 24f, height = 48f))
+
+            addView(header("Sensors this phone exposes"), lp(top = 32f))
+            val zones = TempReader.listZones()
+            addView(
+                text(
+                    if (zones.isEmpty()) "No thermal sensors are readable by apps on this phone. Only battery temperature is available."
+                    else zones.joinToString("\n") { "${it.first}: ${String.format("%.1f", it.second)}°" },
+                    12f, Style.TEXT_DIM,
+                ),
+                lp(top = 8f),
+            )
+            addView(
+                hint(
+                    "Surface temperature uses a skin-type sensor when one is listed above (e.g. skin-therm). " +
+                        "If yours has a differently named one, tell the developer."
+                ),
+                lp(top = 8f),
+            )
+        }
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(content)
+        })
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+    }
+
+    private fun refresh() {
+        val canDraw = AndroidSettings.canDrawOverlays(this)
+        val running = OverlayService.running
+        val hidden = OverlayService.hidden
+        permButton.isEnabled = !canDraw
+        permButton.text = if (canDraw) "✓ Display over other apps allowed" else "1. Allow display over other apps"
+        toggleButton.isEnabled = canDraw
+        toggleButton.text = if (running) "Stop overlay" else "2. Start overlay"
+        hideButton.visibility = if (running) View.VISIBLE else View.GONE
+        hideButton.text = if (hidden) "Show overlay" else "Hide overlay (keeps recording)"
+        status.text = when {
+            !canDraw -> "ehOverlay needs permission to draw over other apps."
+            running && hidden -> "Overlay hidden. Still recording in the background. Tap Show overlay, or use the notification."
+            running -> "Overlay running. Drag the pill anywhere. Tap it to open the chart, tap the chart to shrink it " +
+                "back. Long-press the pill, or tap — on the chart, to hide it. × stops everything."
+            else -> "Ready. Your last hour of readings is restored when you start the overlay."
+        }
+    }
+
+    // ---- small UI helpers -------------------------------------------------------------------
+
+    private fun sensorChecks(selected: List<Sensor>, skinOk: Boolean, onChange: (List<Sensor>) -> Unit): LinearLayout {
+        val boxes = LinkedHashMap<Sensor, CheckBox>()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (sensor in Sensor.values()) {
+            val usable = sensor != Sensor.SKIN || skinOk
+            val box = CheckBox(this).apply {
+                text = when (sensor) {
+                    Sensor.BATTERY -> "Battery"
+                    Sensor.CPU -> "CPU (if the phone exposes it)"
+                    Sensor.SKIN -> if (usable) "Surface (skin) temperature" else "Surface (skin): not available on this phone"
+                }
+                setTextColor(if (usable) Style.TEXT else Style.TEXT_DIM)
+                buttonTintList = ColorStateList.valueOf(sensor.accent)
+                isEnabled = usable
+                isChecked = usable && sensor in selected
+            }
+            boxes[sensor] = box
+            col.addView(box)
+        }
+        for ((sensor, box) in boxes) {
+            box.setOnCheckedChangeListener { _, _ ->
+                val chosen = Sensor.values().filter { boxes[it]!!.isChecked }
+                if (chosen.isEmpty() || chosen.size > Settings.MAX_ITEMS) {
+                    // Keep at least one and at most MAX_ITEMS.
+                    box.setOnCheckedChangeListener(null)
+                    box.isChecked = !box.isChecked
+                    return@setOnCheckedChangeListener
+                }
+                onChange(chosen)
+            }
+        }
+        return col
+    }
+
+    private fun radioRow(values: List<Int>, suffix: String, selected: Int, onPick: (Int) -> Unit): RadioGroup {
+        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val ids = HashMap<Int, Int>()
+        for (v in values) {
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = "$v$suffix"
+                setTextColor(Style.TEXT)
+                buttonTintList = ColorStateList.valueOf(Style.BATTERY)
+                setPadding(dp(4f), 0, dp(14f), 0)
+            }
+            ids[rb.id] = v
+            group.addView(rb)
+            if (v == selected) group.check(rb.id)
+        }
+        group.setOnCheckedChangeListener { _, id -> ids[id]?.let(onPick) }
+        return group
+    }
+
+    private fun text(t: String, sp: Float, color: Int) = TextView(this).apply {
+        text = t
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+    }
+
+    private fun header(t: String) = text(t, 22f, Style.TEXT).apply { typeface = Style.BOLD }
+    private fun label(t: String) = text(t, 15f, Style.TEXT).apply { typeface = Style.BOLD }
+    private fun hint(t: String) = text(t, 12f, Style.TEXT_DIM)
+
+    private fun makeButton() = Button(this).apply {
+        isAllCaps = false
+        setTextColor(BG)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        stateListAnimator = null
+        background = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), rounded(CARD))
+            addState(intArrayOf(), rounded(Style.BATTERY))
+        }
+        gravity = Gravity.CENTER
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        cornerRadius = Style.dp(this@MainActivity, 26f)
+        setColor(color)
+    }
+
+    private fun lp(top: Float = 0f, height: Float = -1f) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        if (height < 0) LinearLayout.LayoutParams.WRAP_CONTENT else dp(height),
+    ).apply { topMargin = dp(top) }
+
+    private companion object {
+        const val BG = 0xFF0E111A.toInt()
+        const val CARD = 0xFF232838.toInt()
+    }
+}

@@ -1,0 +1,74 @@
+package com.ehmarquez.ehoverlay
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** The readings the overlay can show. */
+enum class Sensor(
+    val key: String,
+    val label: String,
+    val short: String,
+    val accent: Int,
+    val ringLo: Float,
+    val ringHi: Float,
+    val decimals: Int,
+) {
+    BATTERY("bat", "BATTERY", "BAT", Style.BATTERY, 20f, 50f, 1),
+    CPU("cpu", "CPU", "CPU", Style.CPU, 30f, 90f, 0),
+    SKIN("skin", "SURFACE", "SKN", Style.SKIN, 20f, 50f, 1);
+
+    fun color(t: Float): Int = when (this) {
+        BATTERY -> Style.batteryColor(t)
+        CPU -> Style.cpuColor(t)
+        SKIN -> Style.skinColor(t)
+    }
+
+    companion object {
+        fun fromKey(k: String): Sensor? = values().firstOrNull { it.key == k }
+    }
+}
+
+/** User settings, stored in SharedPreferences so the running overlay can react to changes. */
+class Settings(context: Context) {
+    val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    var pillItems: List<Sensor>
+        get() = parse(prefs.getString("pill", null))
+        set(v) = prefs.edit().putString("pill", v.joinToString(",") { it.key }).apply()
+
+    var chartItems: List<Sensor>
+        get() = parse(prefs.getString("chart", null))
+        set(v) = prefs.edit().putString("chart", v.joinToString(",") { it.key }).apply()
+
+    /** Minutes of history the chart shows (the app always keeps the last hour). */
+    var windowMin: Int
+        get() = prefs.getInt("window", 60).takeIf { it in WINDOWS } ?: 60
+        set(v) = prefs.edit().putInt("window", v).apply()
+
+    /** Pill size, percent of the original size. */
+    var sizePct: Int
+        get() = prefs.getInt("size", 100).coerceIn(SIZE_MIN, SIZE_MAX)
+        set(v) = prefs.edit().putInt("size", v.coerceIn(SIZE_MIN, SIZE_MAX)).apply()
+
+    /** Seconds between readings while the overlay is hidden. */
+    var hiddenSec: Int
+        get() = prefs.getInt("hidden_sec", 10).takeIf { it in INTERVALS } ?: 10
+        set(v) = prefs.edit().putInt("hidden_sec", v).apply()
+
+    private fun parse(s: String?): List<Sensor> {
+        val l = s?.split(",")?.mapNotNull { Sensor.fromKey(it) }?.distinct()?.sortedBy { it.ordinal }
+            ?.take(MAX_ITEMS)
+        return if (l.isNullOrEmpty()) Sensor.values().toList() else l
+    }
+
+    companion object {
+        private const val NAME = "settings"
+        const val MAX_ITEMS = 3
+        const val SIZE_MIN = 25
+        const val SIZE_MAX = 125
+        const val VISIBLE_MS = 2000L
+        val WINDOWS = listOf(5, 15, 30, 60)
+        val INTERVALS = listOf(2, 5, 10, 30)
+    }
+}
