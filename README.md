@@ -14,7 +14,7 @@ Open **Battery stats** in the app to see charging speed and power use in watts a
 - **Charging sessions**: each plug-in is recorded (last 10). Pick one, for example right after unplugging, to see its power curve over time or by charge %, the maximum power and when it happened, the time from 20% to 80%, and the average power in each 10% band.
 - **Time ranges** (15m, 1h, 3h, 6h, 24h) show the power trend for a stretch such as a gaming session, with average and peak draw, and energy used in Wh and mAh. Touch the chart to read exact values.
 - Recording happens while the overlay service is running, including while it is hidden. A minute-by-minute log of the last 24 hours is kept.
-- Power is measured at the battery (voltage x current), so it is lower than what the charger supplies and includes what the phone uses at the same time. Some dual-cell phones report only half the current. Diagnostics at the bottom of the screen show the raw readings; the unit (mA or uA) and sign are detected automatically, with a switch to flip the sign if needed.
+- Power is measured at the battery (voltage x current), so it is lower than what the charger supplies and includes what the phone uses at the same time. Dual-cell phones often report only one cell's current: set the **Battery cells** multiplier on the Battery stats screen (it scales amps and watts, including past sessions), and use the rated-capacity check on a charging session to find the right value. Diagnostics at the bottom of the screen show the raw readings; the unit (mA or uA) and sign are detected automatically, with a switch to flip the sign if needed.
 
 ## Install
 
@@ -29,7 +29,7 @@ Open **Battery stats** in the app to see charging speed and power use in watts a
 |---|---|---|
 | Battery temperature | `BatteryManager` | Works on every phone. |
 | CPU / SoC temperature | `/sys/class/thermal/thermal_zone*` | Average of the per-core CPU zones (SoC zones as a fallback). Many phones block this for normal apps; it is hidden when nothing is readable. No root needed or used. |
-| Surface (skin) temperature | `/sys/class/thermal/thermal_zone*` | Android's skin API is system-only, so this uses a skin-type zone (`skin-therm`, then `quiet-therm`, `xo-therm`, shell/back sensors) when the phone exposes one. The settings screen lists every readable zone. |
+| Surface (skin) temperature | `/sys/class/thermal/thermal_zone*` | Android's skin API is system-only, so this reads a thermal zone. Auto prefers real skin sensors, then shell/back/case/frame sensors, then board sensors (`quiet-therm`, `xo-therm`, which read hot). Pick any sensor in settings to match another app. |
 | Thermal status | `PowerManager.getCurrentThermalStatus()` | Android 10+. |
 
 Readings are taken every 2 seconds while the overlay is showing and kept for one hour.

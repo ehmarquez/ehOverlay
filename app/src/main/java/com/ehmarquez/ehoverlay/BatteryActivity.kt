@@ -12,7 +12,9 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.text.InputType
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -39,6 +41,10 @@ class BatteryActivity : Activity() {
     private lateinit var chart: PowerChartView
     private lateinit var statsBox: LinearLayout
     private lateinit var diagText: TextView
+    private lateinit var cellField: EditText
+    private lateinit var capField: EditText
+    private lateinit var checkText: TextView
+    private lateinit var useButton: Button
 
     // Selection: a time range in minutes, or a charging session identified by its start time.
     private var rangeMin = 60
@@ -112,6 +118,47 @@ class BatteryActivity : Activity() {
                 },
                 lp(top = 24f, height = 48f),
             )
+            addView(label("Battery cells"), lp(top = 24f))
+            addView(
+                text(
+                    "Dual-cell phones often report the current of only one cell, so amps and watts come out low. " +
+                        "The multiplier scales amps and watts everywhere on this screen, including past sessions.",
+                    12f, Style.TEXT_DIM,
+                ),
+                lp(top = 4f),
+            )
+            cellField = numberField(fmtK(settings.cellScale), "1.0")
+            addView(
+                fieldRow("Multiplier ×", cellField, "Apply") {
+                    cellField.text.toString().toDoubleOrNull()?.let { settings.cellScale = it }
+                    cellField.setText(fmtK(settings.cellScale))
+                    render()
+                },
+                lp(top = 8f),
+            )
+            addView(LinearLayout(this@BatteryActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for (k in listOf(1.0, 2.0)) {
+                    addView(chip("×${fmtK(k)}", false) {
+                        settings.cellScale = k
+                        cellField.setText(fmtK(k))
+                        render()
+                    })
+                }
+            }, lp(top = 8f))
+            capField = numberField(if (settings.ratedMah > 0) settings.ratedMah.toString() else "", "e.g. 5400", decimal = false)
+            addView(
+                fieldRow("Rated capacity (mAh)", capField, "Save") {
+                    settings.ratedMah = capField.text.toString().toIntOrNull() ?: 0
+                    render()
+                },
+                lp(top = 12f),
+            )
+            checkText = text("", 12f, Style.TEXT_DIM)
+            addView(checkText, lp(top = 8f))
+            useButton = button("Use suggested multiplier") { }.apply { visibility = View.GONE }
+            addView(useButton, lp(top = 8f, height = 44f))
+
             addView(label("Diagnostics"), lp(top = 24f))
             addView(CheckBox(this@BatteryActivity).apply {
                 text = "Flip current sign (use if charging shows as using power)"
@@ -164,19 +211,21 @@ class BatteryActivity : Activity() {
 
         val session = sessions.firstOrNull { it.start == sessionStart }
         if (sessionStart >= 0 && session == null) sessionStart = -1L // it was cleared
-        val points: List<PowerPoint>
+        val raw: List<PowerPoint>
         val domain: Pair<Long, Long>
         if (session != null) {
-            points = session.points
+            raw = session.points
             domain = session.start to max(session.end, session.start + 2 * MINUTE_MS)
         } else {
             val from = now - rangeMin * MINUTE_MS
-            points = log.filter { it.time >= from - MINUTE_MS }
+            raw = log.filter { it.time >= from - MINUTE_MS }
             domain = from to now
         }
+        val points = scaled(raw)
         renderModeRow(session != null)
         renderChart(points, domain, session != null && xByLevel)
         renderStats(points, session != null)
+        renderCheck(if (session != null) session.points else null)
         renderDiag()
     }
 
@@ -187,14 +236,16 @@ class BatteryActivity : Activity() {
             liveText.setTextColor(Style.TEXT_DIM)
             return
         }
-        val w = s.watts
+        val k = settings.cellScale
+        val amps = s.amps * k
+        val w = amps * s.volts
         val what = when {
             s.amps > PowerMath.IDLE_A -> "Charging"
             s.amps < -PowerMath.IDLE_A -> "Using"
             else -> "Idle"
         }
         liveText.setTextColor(if (s.amps > PowerMath.IDLE_A) Style.COOL else Style.TEXT)
-        liveText.text = "$what  ${fmt(abs(w))} W  ·  ${fmt(abs(s.amps), 2)} A  ·  ${fmt(s.volts, 2)} V  ·  ${s.level}%"
+        liveText.text = "$what  ${fmt(abs(w))} W  ·  ${fmt(abs(amps), 2)} A  ·  ${fmt(s.volts, 2)} V  ·  ${s.level}%"
     }
 
     private fun renderRanges() {
@@ -215,7 +266,7 @@ class BatteryActivity : Activity() {
             return
         }
         for (s in sessions) {
-            val st = PowerMath.stats(s.points) ?: continue
+            val st = PowerMath.stats(scaled(s.points)) ?: continue
             val active = BatteryStore.isChargingSessionActive() && s === sessions.first()
             val head = if (active) "Charging now" else dateFmt().format(Date(s.start))
             val row = TextView(this).apply {
@@ -337,13 +388,76 @@ class BatteryActivity : Activity() {
     private fun renderDiag() {
         val s = BatteryStore.latest
         diagText.text = if (s == null) "No reading yet."
-        else "Raw current_now: ${s.rawCurrent} → ${fmt(s.amps, 3)} A (sign: ${reader.signConvention()})\n" +
+        else "Raw current_now: ${s.rawCurrent} → ${fmt(s.amps, 3)} A (sign: ${reader.signConvention()})" +
+            (if (settings.cellScale != 1.0) ", shown ×${fmtK(settings.cellScale)}" else "") + "\n" +
             "Raw voltage: ${s.rawVolts} → ${fmt(s.volts, 3)} V\n" +
             "Power is measured at the battery, so it is lower than what the charger supplies and includes " +
             "whatever the phone is using at the same time. Some dual-cell phones report only half the current."
     }
 
     // ---- helpers ----------------------------------------------------------------------------
+
+    /** Applies the dual-cell multiplier to amps (and so watts). */
+    private fun scaled(points: List<PowerPoint>): List<PowerPoint> {
+        val k = settings.cellScale
+        return if (k == 1.0) points else points.map { it.copy(amps = it.amps * k, peakAmps = it.peakAmps * k) }
+    }
+
+    private fun fmtK(k: Double) = if (k == Math.rint(k)) k.toInt().toString() else String.format(Locale.US, "%.2f", k)
+
+    /** Compares a charging session's measured mAh with what its charge percentage implies. */
+    private fun renderCheck(rawSession: List<PowerPoint>?) {
+        useButton.visibility = View.GONE
+        if (rawSession == null) {
+            checkText.text = "Select a charging session above to check the multiplier against the rated capacity."
+            return
+        }
+        val rated = settings.ratedMah
+        val st = PowerMath.stats(rawSession)
+        if (rated <= 0) {
+            checkText.text = "Enter the rated capacity, then select a charging session to check the multiplier."
+            return
+        }
+        val gained = if (st == null) 0 else st.endLevel - st.startLevel
+        if (st == null || gained < 10 || st.inMah <= 0) {
+            checkText.text = "This session only covers $gained% of charge. Pick one that covers at least 10%."
+            return
+        }
+        val expected = gained / 100.0 * rated
+        val ratio = expected / st.inMah
+        val suggested = (Math.round(ratio * 2) / 2.0).coerceIn(1.0, 4.0)
+        checkText.text = "This session: measured ${st.inMah.toInt()} mAh (raw reading) vs ${expected.toInt()} mAh " +
+            "expected for $gained% of $rated mAh, a ratio of ${fmt(ratio, 2)}. " +
+            if (suggested == 1.0) "×1 looks right." else "That suggests ×${fmtK(suggested)}."
+        if (suggested != settings.cellScale) {
+            useButton.text = "Use ×${fmtK(suggested)}"
+            useButton.visibility = View.VISIBLE
+            useButton.setOnClickListener {
+                settings.cellScale = suggested
+                cellField.setText(fmtK(suggested))
+                render()
+            }
+        }
+    }
+
+    private fun numberField(initial: String, hint: String, decimal: Boolean = true) = EditText(this).apply {
+        setText(initial)
+        this.hint = hint
+        setTextColor(Style.TEXT)
+        setHintTextColor(Style.TEXT_DIM)
+        setSingleLine()
+        inputType = InputType.TYPE_CLASS_NUMBER or (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)
+    }
+
+    private fun fieldRow(label: String, field: EditText, action: String, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(text(label, 13f, Style.TEXT_DIM), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(field, LinearLayout.LayoutParams(dp(90f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        addView(chip(action, false) { onClick() }.apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(8f)
+        })
+    }
 
     private fun max(a: Long, b: Long) = if (a > b) a else b
     private fun max(a: Int, b: Int) = if (a > b) a else b

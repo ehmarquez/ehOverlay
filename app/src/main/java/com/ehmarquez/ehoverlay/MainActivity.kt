@@ -15,6 +15,8 @@ import android.provider.Settings as AndroidSettings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -22,9 +24,11 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.util.Locale
 
 /** Setup screen: overlay permission, start / hide / stop, and all settings. */
 class MainActivity : Activity() {
@@ -35,6 +39,9 @@ class MainActivity : Activity() {
     private lateinit var hideButton: Button
     private lateinit var statsButton: Button
     private lateinit var settings: Settings
+    private lateinit var skinSpinner: Spinner
+    private var skinKeys: List<String> = listOf("auto")
+    private var populating = false
 
     private fun dp(v: Float) = Style.dp(this, v).toInt()
 
@@ -105,6 +112,21 @@ class MainActivity : Activity() {
             addView(sensorChecks(settings.pillItems, skinOk) { settings.pillItems = it }, lp())
             addView(label("Chart plots (up to ${Settings.MAX_ITEMS})"), lp(top = 16f))
             addView(sensorChecks(settings.chartItems, skinOk) { settings.chartItems = it }, lp())
+
+            addView(label("Surface sensor"), lp(top = 16f))
+            skinSpinner = Spinner(this@MainActivity).apply {
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                        if (!populating && pos in skinKeys.indices) settings.skinSensor = skinKeys[pos]
+                    }
+                    override fun onNothingSelected(p: AdapterView<*>?) {}
+                }
+            }
+            addView(skinSpinner, lp(top = 4f))
+            addView(
+                hint("Auto picks the sensor closest to the outside of the phone. Pick one to match another app's reading."),
+                lp(),
+            )
 
             addView(label("Chart time window"), lp(top = 16f))
             addView(
@@ -183,7 +205,23 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        populateSkin()
         refresh()
+    }
+
+    /** Lists every readable thermal sensor with its live temperature. */
+    private fun populateSkin() {
+        val grouped = LinkedHashMap<String, MutableList<Float>>()
+        for ((type, t) in TempReader.listZones()) grouped.getOrPut(type.lowercase()) { ArrayList() }.add(t)
+        skinKeys = listOf("auto") + grouped.keys
+        val labels = listOf("Auto") +
+            grouped.map { (k, v) -> "$k  —  ${String.format(Locale.US, "%.1f", v.average())}°" }
+        populating = true
+        skinSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        skinSpinner.setSelection(skinKeys.indexOf(settings.skinSensor).coerceAtLeast(0))
+        populating = false
     }
 
     private fun refresh() {

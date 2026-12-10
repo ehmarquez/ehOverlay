@@ -34,11 +34,12 @@ private class Zone(val type: String, val file: File)
  * is restricted to system apps, so surface temperature uses the phone's skin-type thermal sensors.
  * The system thermal status (API 29+) is a coarse "how hot is the phone" level from Android itself.
  */
-class TempReader(private val context: Context) {
+class TempReader(private val context: Context, private val settings: Settings = Settings(context)) {
 
     private val powerManager = context.getSystemService(PowerManager::class.java)
     private var cpuZones: List<Zone>? = null
     private var skinZones: List<Zone>? = null
+    private var skinChoice = ""
 
     /** What the CPU number is made of, e.g. "avg of 8 cpu sensors". Empty when nothing is readable. */
     var cpuSource: String = ""
@@ -71,7 +72,13 @@ class TempReader(private val context: Context) {
 
     private fun cpuZones(): List<Zone> = cpuZones ?: findCpuZones().also { cpuZones = it }
 
-    private fun skinZones(): List<Zone> = skinZones ?: findSkinZones().also { skinZones = it }
+    private fun skinZones(): List<Zone> {
+        val choice = settings.skinSensor
+        val cached = skinZones
+        if (cached != null && choice == skinChoice) return cached
+        skinChoice = choice
+        return findSkinZones(choice).also { skinZones = it }
+    }
 
     /**
      * Average of the per-core CPU thermal zones (cpu-0-0-usr, mtktscpu, ...), which is how most
@@ -111,21 +118,33 @@ class TempReader(private val context: Context) {
         return emptyList()
     }
 
-    /** Best available surface sensor: a real skin sensor first, then board/shell proxies. */
-    private fun findSkinZones(): List<Zone> {
+    /**
+     * Surface sensor: the one you picked, else the best available match for the outside of the
+     * phone: real skin sensors, then shell/back/case/frame sensors, then board sensors
+     * (quiet-therm, xo-therm), which sit near the chip and read hot.
+     */
+    private fun findSkinZones(choice: String): List<Zone> {
         val readable = readableZones()
-        for (tier in SKIN_TIERS) {
-            val m = readable.filter { it.type in tier }
+        if (choice != "auto") {
+            val m = readable.filter { it.type == choice }
             if (m.isNotEmpty()) {
-                skinSource = m.map { it.type }.distinct().take(2).joinToString("+")
+                skinSource = "$choice (selected)"
                 return m
             }
         }
-        val fuzzy = readable.filter { z -> SKIN_WORDS.any { z.type.contains(it) } }
-        if (fuzzy.isNotEmpty()) {
-            skinSource = fuzzy.map { it.type }.distinct().take(2).joinToString("+")
-            return fuzzy
+        val groups = listOf(
+            readable.filter { it.type in SKIN_NAMES },
+            readable.filter { z -> SHELL_WORDS.any { z.type.contains(it) } },
+            readable.filter { it.type == "quiet-therm" },
+            readable.filter { it.type == "xo-therm" },
+        )
+        for ((i, g) in groups.withIndex()) {
+            if (g.isEmpty()) continue
+            val name = g.map { it.type }.distinct().take(2).joinToString("+")
+            skinSource = if (i >= 2) "$name (chip sensor, reads hot)" else name
+            return g
         }
+        skinSource = ""
         return emptyList()
     }
 
@@ -144,13 +163,8 @@ class TempReader(private val context: Context) {
         private val CORE_REGEX =
             Regex("^(cpu|cpuss|mtktscpu|cpu_thermal|big|mid|little|apc|kryo|gold|silver|cluster)")
         private val SOC_KEYWORDS = listOf("soc", "tsens", "mtk", "ap_ntc", "ap-therm")
-        private val SKIN_TIERS = listOf(
-            listOf("skin-therm", "skin_therm", "skin", "skin_temp", "sys-therm-skin"),
-            listOf("quiet-therm"),
-            listOf("xo-therm"),
-            listOf("back_temp", "shell_back", "shell_frame", "shell_front", "case-therm", "shell_temp"),
-        )
-        private val SKIN_WORDS = listOf("skin", "shell", "case-")
+        private val SKIN_NAMES = setOf("skin-therm", "skin_therm", "skin", "skin_temp", "sys-therm-skin")
+        private val SHELL_WORDS = listOf("skin", "shell", "case-", "back_temp", "frame")
 
         /** Every thermal zone this app can read, as (sensor name, °C). Used by the settings screen. */
         fun listZones(): List<Pair<String, Float>> {

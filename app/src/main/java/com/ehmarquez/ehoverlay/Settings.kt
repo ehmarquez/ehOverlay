@@ -61,6 +61,21 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("flip_sign", false)
         set(v) = prefs.edit().putBoolean("flip_sign", v).apply()
 
+    /** Thermal-zone name to use for surface temperature, or "auto". */
+    var skinSensor: String
+        get() = prefs.getString("skin_sensor", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("skin_sensor", v).apply()
+
+    /** Multiplier for battery current on dual-cell phones that report only one cell. */
+    var cellScale: Double
+        get() = prefs.getFloat("cell_scale", 1f).toDouble().coerceIn(0.5, 4.0)
+        set(v) = prefs.edit().putFloat("cell_scale", v.coerceIn(0.5, 4.0).toFloat()).apply()
+
+    /** Rated battery capacity in mAh (0 = not set), used to check the cell multiplier. */
+    var ratedMah: Int
+        get() = prefs.getInt("rated_mah", 0)
+        set(v) = prefs.edit().putInt("rated_mah", v.coerceIn(0, 20000)).apply()
+
     private fun parse(s: String?): List<Sensor> {
         val l = s?.split(",")?.mapNotNull { Sensor.fromKey(it) }?.distinct()?.sortedBy { it.ordinal }
             ?.take(MAX_ITEMS)
