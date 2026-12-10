@@ -56,6 +56,11 @@ class Settings(context: Context) {
         get() = prefs.getInt("hidden_sec", 10).takeIf { it in INTERVALS } ?: 10
         set(v) = prefs.edit().putInt("hidden_sec", v).apply()
 
+    /** Reverses the current sign if the phone's charging/using power labels come out backwards. */
+    var flipSign: Boolean
+        get() = prefs.getBoolean("flip_sign", false)
+        set(v) = prefs.edit().putBoolean("flip_sign", v).apply()
+
     private fun parse(s: String?): List<Sensor> {
         val l = s?.split(",")?.mapNotNull { Sensor.fromKey(it) }?.distinct()?.sortedBy { it.ordinal }
             ?.take(MAX_ITEMS)
