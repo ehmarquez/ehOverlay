@@ -71,7 +71,17 @@ class Settings(context: Context) {
         get() = prefs.getFloat("cell_scale", 1f).toDouble().coerceIn(0.5, 4.0)
         set(v) = prefs.edit().putFloat("cell_scale", v.coerceIn(0.5, 4.0).toFloat()).apply()
 
-    /** Rated battery capacity in mAh (0 = not set), used to check the cell multiplier. */
+    /** "auto", "x1", "x2" or "custom" (use [cellScale]). */
+    var cellMode: String
+        get() = prefs.getString("cell_mode", null)
+            // Someone who set a multiplier in 1.4 keeps it.
+            ?: if (prefs.contains("cell_scale") && cellScale != 1.0) "custom" else "auto"
+        set(v) = prefs.edit().putString("cell_mode", v).apply()
+
+    /** Running estimate of the battery's actual capacity (charge counter / level), 0 if unknown. */
+    val capEstMah: Double get() = prefs.getFloat("cap_est", 0f).toDouble()
+
+    /** Rated capacity in mAh typed by the user (0 = use the automatic value). */
     var ratedMah: Int
         get() = prefs.getInt("rated_mah", 0)
         set(v) = prefs.edit().putInt("rated_mah", v.coerceIn(0, 20000)).apply()

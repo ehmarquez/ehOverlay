@@ -17,6 +17,7 @@ data class BatterySample(
     val plugged: Boolean,
     val rawCurrent: Long,
     val rawVolts: Int,
+    val chargeUah: Long = 0,
 ) {
     val watts: Double get() = amps * volts
 }
@@ -214,6 +215,15 @@ object PowerMath {
         return out
     }
 
+    /** Measured vs expected charge for a session; null unless it covers at least 10% of charge. */
+    fun sessionCheck(points: List<PowerPoint>, ratedMah: Int): SessionCheck? {
+        val st = stats(points) ?: return null
+        val gain = st.endLevel - st.startLevel
+        if (gain < 10 || st.inMah <= 0 || ratedMah <= 0) return null
+        val expected = gain / 100.0 * ratedMah
+        return SessionCheck(expected / st.inMah, gain, st.inMah, expected)
+    }
+
     /** Minutes the battery took to go from [from]% to [to]%, or null if the points don't cover both. */
     fun minutesBetween(points: List<PowerPoint>, from: Int = 20, to: Int = 80): Long? {
         val a = points.firstOrNull { it.level >= from } ?: return null
@@ -240,4 +250,62 @@ object BatteryUnits {
 
     /** `EXTRA_VOLTAGE` is millivolts, but a few phones report volts. */
     fun volts(raw: Int): Double = if (raw > 100) raw / 1000.0 else raw.toDouble()
+}
+
+/** What a charging session says about how much of the real current the phone reports. */
+class SessionCheck(val ratio: Double, val gainPct: Int, val measuredMah: Double, val expectedMah: Double)
+
+/** The dual-cell verdict. [scale] is only applied when [strong]; [suggested] is a weaker hint. */
+class CellDecision(val scale: Double, val reason: String, val strong: Boolean, val suggested: Double?)
+
+object CellDetector {
+    /**
+     * Decides the current multiplier for a dual-cell phone from the evidence available:
+     * pack voltage (series cells report the full current), a charging session compared with the
+     * rated capacity (most reliable), and the charge counter compared with the rated capacity.
+     */
+    fun decide(volts: Double, ratedMah: Int?, estMah: Double?, session: SessionCheck?): CellDecision {
+        if (volts >= 6.0) {
+            return CellDecision(
+                1.0, "The phone reports ${f1(volts)} V, which means the cells are in series, so the current is already the full current.",
+                true, null,
+            )
+        }
+        if (session != null) {
+            val r = session.ratio
+            return when {
+                r in 0.7..1.4 -> CellDecision(
+                    1.0, "A ${session.gainPct}% charge matched the rated capacity (ratio ${f2(r)}), so the phone reports the full current.",
+                    true, null,
+                )
+                r in 1.6..2.6 -> CellDecision(
+                    2.0, "A ${session.gainPct}% charge measured about half the expected charge (ratio ${f2(r)}), so the phone reports one of two cells.",
+                    true, null,
+                )
+                else -> CellDecision(
+                    1.0, "A ${session.gainPct}% charge gave an unclear ratio (${f2(r)}). Set the multiplier by hand if the numbers look wrong.",
+                    false, null,
+                )
+            }
+        }
+        if (ratedMah != null && estMah != null && estMah > 0) {
+            val r = ratedMah / estMah
+            if (r in 1.7..2.4) {
+                return CellDecision(
+                    1.0, "The charge counter reads about half the rated capacity, which suggests the phone reports one of two cells. " +
+                        "Charge at least 10% with the overlay running to confirm.",
+                    false, 2.0,
+                )
+            }
+        }
+        return CellDecision(
+            1.0,
+            if (ratedMah == null) "Enter the rated capacity so a charge can be checked against it."
+            else "Not enough data yet. Charge at least 10% with the overlay running.",
+            false, null,
+        )
+    }
+
+    private fun f1(v: Double) = String.format(java.util.Locale.US, "%.1f", v)
+    private fun f2(v: Double) = String.format(java.util.Locale.US, "%.2f", v)
 }
