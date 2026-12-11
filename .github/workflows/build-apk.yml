@@ -12,17 +12,31 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Read version
+        id: ver
+        run: |
+          VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          PREV=$(git show "HEAD^1:app/build.gradle.kts" 2>/dev/null | sed -n 's/.*versionName = "\(.*\)".*/\1/p' || true)
+          echo "name=$VER" >> "$GITHUB_OUTPUT"
+          echo "changed=$([ "$VER" != "$PREV" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk ehOverlay-debug.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk ehOverlay-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "ehOverlay-${{ steps.ver.outputs.name }}-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: ehOverlay-debug
@@ -35,3 +49,16 @@ jobs:
           name: Latest build
           prerelease: true
           files: ehOverlay-debug.apk
+      # A merge to main that bumps versionName publishes that version as its own pre-release.
+      - name: Publish version pre-release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ver.outputs.changed == 'true'
+        run: |
+          VER="${{ steps.ver.outputs.name }}"
+          TAG="v$VER"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already released"
+          else
+            gh release create "$TAG" "ehOverlay-$VER-debug.apk" \
+              --prerelease --target "$GITHUB_SHA" --title "ehOverlay $VER" \
+              --notes "Download ehOverlay-$VER-debug.apk from the Assets list below and open it on your phone to install. Built by GitHub Actions from commit $GITHUB_SHA. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
+          fi

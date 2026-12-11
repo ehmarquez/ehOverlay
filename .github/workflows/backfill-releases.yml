@@ -1,0 +1,54 @@
+name: Backfill version releases
+
+# Run once from the Actions tab to publish v1.0 to v1.5 as pre-releases. Versions that already
+# have a release are skipped.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: "1.0", sha: "84b882f86fd6d63ef4e9a622fcdbe1ef7f11d1a3" }
+          - { version: "1.1", sha: "c7dfeb7cd455cffb6c40ecbe14e76b0b1c8f20ea" }
+          - { version: "1.2", sha: "21675b0bea093ac0068872173e031ab5019effd3" }
+          - { version: "1.3", sha: "05c76dabf1e6b7d1718159247fc00c1510d0ceb4" }
+          - { version: "1.4", sha: "04da7ee436826a837f2114d6b345d297b300dd11" }
+          - { version: "1.5", sha: "a14cc121c93317326508059773e7d3afcfc69742" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Skip if already released
+        id: exists
+        run: |
+          if gh release view "v${{ matrix.version }}" >/dev/null 2>&1; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build debug APK
+        if: steps.exists.outputs.released == 'false'
+        run: ./gradlew --no-daemon assembleDebug
+      - name: Publish pre-release
+        if: steps.exists.outputs.released == 'false'
+        run: |
+          VER="${{ matrix.version }}"
+          cp app/build/outputs/apk/debug/app-debug.apk "ehOverlay-$VER-debug.apk"
+          gh release create "v$VER" "ehOverlay-$VER-debug.apk" \
+            --prerelease --target "${{ matrix.sha }}" --title "ehOverlay $VER" \
+            --notes "Download ehOverlay-$VER-debug.apk from the Assets list below and open it on your phone to install. Built by GitHub Actions from commit ${{ matrix.sha }}. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
