@@ -51,4 +51,4 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk "ehOverlay-$VER-debug.apk"
           gh release create "v$VER" "ehOverlay-$VER-debug.apk" \
             --prerelease --target "${{ matrix.sha }}" --title "ehOverlay $VER" \
-            --notes "Built by GitHub Actions from commit ${{ matrix.sha }}. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
+            --notes "Download ehOverlay-$VER-debug.apk from the Assets list below and open it on your phone to install. Built by GitHub Actions from commit ${{ matrix.sha }}. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."

@@ -60,5 +60,5 @@ jobs:
           else
             gh release create "$TAG" "ehOverlay-$VER-debug.apk" \
               --prerelease --target "$GITHUB_SHA" --title "ehOverlay $VER" \
-              --notes "Built by GitHub Actions from commit $GITHUB_SHA. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
+              --notes "Download ehOverlay-$VER-debug.apk from the Assets list below and open it on your phone to install. Built by GitHub Actions from commit $GITHUB_SHA. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
           fi
