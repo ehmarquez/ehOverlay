@@ -37,7 +37,13 @@ jobs:
         id: exists
         run: |
           if gh release view "v${{ matrix.version }}" >/dev/null 2>&1; then
-            echo "released=true" >> "$GITHUB_OUTPUT"
+            N=$(gh release view "v${{ matrix.version }}" --json assets --jq '.assets|length')
+            if [ "$N" = "0" ]; then
+              echo "released=false" >> "$GITHUB_OUTPUT"
+              echo "attach=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "released=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "released=false" >> "$GITHUB_OUTPUT"
           fi
@@ -49,6 +55,10 @@ jobs:
         run: |
           VER="${{ matrix.version }}"
           cp app/build/outputs/apk/debug/app-debug.apk "ehOverlay-$VER-debug.apk"
+          if [ "${{ steps.exists.outputs.attach }}" = "true" ]; then
+            gh release upload "v$VER" "ehOverlay-$VER-debug.apk" --clobber
+            exit 0
+          fi
           gh release create "v$VER" "ehOverlay-$VER-debug.apk" \
             --prerelease --target "${{ matrix.sha }}" --title "ehOverlay $VER" \
             --notes "Download ehOverlay-$VER-debug.apk from the Assets list below and open it on your phone to install. Built by GitHub Actions from commit ${{ matrix.sha }}. Signed with a debug key, so it will not install over a copy signed with a different key: uninstall that one first."
