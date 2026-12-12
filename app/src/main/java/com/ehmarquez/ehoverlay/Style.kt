@@ -48,12 +48,29 @@ object Style {
         else -> HOT
     }
 
-    fun statusColor(status: Int): Int = when {
-        status < 0 -> TEXT_DIM
-        status <= 1 -> COOL
-        status == 2 -> WARM
-        else -> HOT
+    /** The app's own comfort level for a reading: 0 cool, 1 warm, 2 toasty, -1 unknown. */
+    fun level(sensor: Sensor, t: Float): Int {
+        if (t.isNaN()) return -1
+        return when (sensor.color(t)) { COOL -> 0; WARM -> 1; else -> 2 }
     }
+
+    fun levelColor(level: Int): Int = when (level) {
+        0 -> COOL
+        1 -> WARM
+        2 -> HOT
+        else -> TEXT_DIM
+    }
+
+    fun levelLabel(level: Int): String = when (level) {
+        0 -> "Cool"
+        1 -> "Warm"
+        2 -> "Toasty"
+        else -> ""
+    }
+
+    /** Worst level among the given sensors' readings. */
+    fun overall(sensors: List<Sensor>, value: (Sensor) -> Float): Int =
+        sensors.maxOfOrNull { level(it, value(it)) } ?: -1
 
     fun fmt(t: Float, decimals: Int = 1): String =
         if (t.isNaN()) "--" else if (decimals == 0) "${Math.round(t)}°" else String.format("%.1f°", t)
