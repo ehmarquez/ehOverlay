@@ -167,13 +167,13 @@ class ExpandedView(context: Context) : View(context) {
         c.drawLine(cx - k, cy - k, cx + k, cy + k, close)
         c.drawLine(cx - k, cy + k, cx + k, cy - k, close)
 
-        // System thermal status chip.
-        val status = last?.thermalStatus ?: -1
+        // Overall level chip (worst of the plotted readings, using the app limits).
+        val status = Style.overall(items) { last?.value(it) ?: Float.NaN }
         if (status >= 0) {
-            val label = TempReader.thermalLabel(status).uppercase()
+            val label = Style.levelLabel(status).uppercase()
             val cw = chipText.measureText(label) + dp(14f)
             val right = w - dp(76f)
-            val col = Style.statusColor(status)
+            val col = Style.levelColor(status)
             chip.color = (col and 0x00FFFFFF) or (0x33 shl 24)
             rect.set(right - cw, dp(11f), right, dp(29f))
             c.drawRoundRect(rect, dp(9f), dp(9f), chip)

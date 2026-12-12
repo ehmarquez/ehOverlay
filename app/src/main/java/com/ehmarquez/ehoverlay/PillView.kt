@@ -115,10 +115,10 @@ class PillView(context: Context) : View(context) {
             x += dp(58f)
         }
 
-        // System thermal status dot at the right edge.
-        val status = s?.thermalStatus ?: -1
+        // Overall level dot (worst of the shown readings) at the right edge.
+        val status = Style.overall(vis) { s?.value(it) ?: Float.NaN }
         if (status >= 0) {
-            dot.color = Style.statusColor(status)
+            dot.color = Style.levelColor(status)
             c.drawCircle(w - dp(12f), dp(12f), dp(3f), dot)
         }
         c.restore()
