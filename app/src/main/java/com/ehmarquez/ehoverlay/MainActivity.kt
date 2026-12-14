@@ -202,30 +202,39 @@ class MainActivity : Activity() {
         val names = listOf("Overlay", "Display", "Sensors", "Battery")
         val holder = FrameLayout(this)
         for (v in pages) holder.addView(v)
-        val tabViews = ArrayList<TextView>()
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8f), dp(8f), dp(8f), dp(4f))
-        }
+        val tabLabels = ArrayList<TextView>()
+        val tabLines = ArrayList<View>()
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bar.addView(barRow, LinearLayout.LayoutParams(-1, -2))
+        // One thin divider under the whole strip; the active tab gets a thicker accent line over it.
+        bar.addView(View(this).apply { setBackgroundColor(CARD) }, LinearLayout.LayoutParams(-1, dp(1f)))
         selectTab = { i ->
             tab = i
             for ((j, v) in pages.withIndex()) v.visibility = if (j == i) View.VISIBLE else View.GONE
-            for ((j, t) in tabViews.withIndex()) {
-                t.setTextColor(if (j == i) BG else Style.TEXT)
-                t.background = if (j == i) rounded(Style.BATTERY, 18f) else rounded(CARD, 18f)
+            for (j in tabLabels.indices) {
+                tabLabels[j].setTextColor(if (j == i) Style.BATTERY else Style.TEXT_DIM)
+                tabLines[j].setBackgroundColor(if (j == i) Style.BATTERY else 0)
             }
             if (i == 3) batteryScreen.onResume() else batteryScreen.onPause()
         }
         for ((i, n) in names.withIndex()) {
-            val t = TextView(this).apply {
+            val label = TextView(this).apply {
                 text = n
                 gravity = Gravity.CENTER
                 typeface = Style.BOLD
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setOnClickListener { selectTab(i) }
             }
-            tabViews.add(t)
-            bar.addView(t, LinearLayout.LayoutParams(0, dp(40f), 1f).apply { setMargins(dp(4f), 0, dp(4f), 0) })
+            val line = View(this)
+            tabLabels.add(label)
+            tabLines.add(line)
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setOnClickListener { selectTab(i) }
+                addView(label, LinearLayout.LayoutParams(-1, dp(46f)))
+                addView(line, LinearLayout.LayoutParams(-1, dp(3f)))
+            }
+            barRow.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }
         selectTab(savedInstanceState?.getInt("tab") ?: 0)
 
