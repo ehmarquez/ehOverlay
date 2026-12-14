@@ -1,6 +1,7 @@
 package com.ehmarquez.ehoverlay
 
 import android.app.Activity
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -28,7 +29,7 @@ import kotlin.math.abs
  * Battery stats: charging speed and power use in watts and amps. Pick a charging session (e.g. right
  * after unplugging) or a time range (e.g. after a gaming stretch) to see a chart and totals.
  */
-class BatteryActivity : Activity() {
+class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var settings: Settings
@@ -65,14 +66,11 @@ class BatteryActivity : Activity() {
 
     private fun dp(v: Float) = Style.dp(this, v).toInt()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    /** Builds the screen's view; call once, then forward [onResume] and [onPause]. */
+    fun build(): View {
         settings = Settings(this)
         reader = BatteryReader(this, settings)
         BatteryStore.init(filesDir)
-        window.setBackgroundDrawable(ColorDrawable(BG))
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
 
         liveText = text("", 15f, Style.TEXT)
         rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -85,12 +83,11 @@ class BatteryActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20f), dp(24f), dp(20f), dp(32f))
-            addView(TextView(this@BatteryActivity).apply {
-                text = "← Battery stats"
+            addView(TextView(this@BatteryScreen).apply {
+                text = "Battery stats"
                 typeface = Style.BOLD
                 setTextColor(Style.TEXT)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-                setOnClickListener { finish() }
             })
             addView(
                 text(
@@ -102,7 +99,7 @@ class BatteryActivity : Activity() {
             addView(liveText, lp(top = 14f))
 
             addView(label("Time range"), lp(top = 18f))
-            addView(HorizontalScrollView(this@BatteryActivity).apply {
+            addView(HorizontalScrollView(this@BatteryScreen).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(rangeRow)
             }, lp(top = 6f))
@@ -131,7 +128,7 @@ class BatteryActivity : Activity() {
                 ),
                 lp(top = 4f),
             )
-            cellModeRow = LinearLayout(this@BatteryActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            cellModeRow = LinearLayout(this@BatteryScreen).apply { orientation = LinearLayout.HORIZONTAL }
             addView(cellModeRow, lp(top = 8f))
             cellInfo = text("", 12f, Style.TEXT_DIM)
             addView(cellInfo, lp(top = 6f))
@@ -154,7 +151,7 @@ class BatteryActivity : Activity() {
                 },
                 lp(top = 8f),
             )
-            addView(LinearLayout(this@BatteryActivity).apply {
+            addView(LinearLayout(this@BatteryScreen).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(chip("Use automatic value", false) {
                     settings.ratedMah = 0
@@ -166,7 +163,7 @@ class BatteryActivity : Activity() {
             addView(checkText, lp(top = 10f))
 
             addView(label("Diagnostics"), lp(top = 24f))
-            addView(CheckBox(this@BatteryActivity).apply {
+            addView(CheckBox(this@BatteryScreen).apply {
                 text = "Flip current sign (use if charging shows as using power)"
                 setTextColor(Style.TEXT)
                 buttonTintList = ColorStateList.valueOf(Style.BATTERY)
@@ -175,14 +172,10 @@ class BatteryActivity : Activity() {
             }, lp(top = 4f))
             addView(diagText, lp(top = 4f))
         }
-        setContentView(ScrollView(this).apply {
-            fitsSystemWindows = true
-            addView(content)
-        })
+        return ScrollView(this).apply { addView(content) }
     }
 
-    override fun onResume() {
-        super.onResume()
+    fun onResume() {
         if (!initialised) {
             initialised = true
             chooseDefault()
@@ -190,9 +183,8 @@ class BatteryActivity : Activity() {
         handler.post(refresh)
     }
 
-    override fun onPause() {
+    fun onPause() {
         handler.removeCallbacks(refresh)
-        super.onPause()
     }
 
     /** Opens on what you most likely want: the session charging now, one that just ended, else the last hour. */
@@ -557,7 +549,7 @@ class BatteryActivity : Activity() {
     }
 
     private fun rounded(color: Int, radiusDp: Float) = GradientDrawable().apply {
-        cornerRadius = Style.dp(this@BatteryActivity, radiusDp)
+        cornerRadius = Style.dp(this@BatteryScreen, radiusDp)
         setColor(color)
     }
 

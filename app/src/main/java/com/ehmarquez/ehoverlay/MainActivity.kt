@@ -19,6 +19,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -37,11 +38,13 @@ class MainActivity : Activity() {
     private lateinit var permButton: Button
     private lateinit var toggleButton: Button
     private lateinit var hideButton: Button
-    private lateinit var statsButton: Button
     private lateinit var settings: Settings
     private lateinit var skinSpinner: Spinner
     private var skinKeys: List<String> = listOf("auto")
     private var populating = false
+    private var tab = 0
+    private lateinit var selectTab: (Int) -> Unit
+    private lateinit var batteryScreen: BatteryScreen
 
     private fun dp(v: Float) = Style.dp(this, v).toInt()
 
@@ -76,15 +79,13 @@ class MainActivity : Activity() {
                 postDelayed({ refresh() }, 400)
             }
         }
-        statsButton = makeButton().apply {
-            text = "Battery stats (charging speed, power use)"
-            setOnClickListener { startActivity(Intent(this@MainActivity, BatteryActivity::class.java)) }
-        }
         status = text("", 14f, Style.TEXT_DIM)
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24f), dp(40f), dp(24f), dp(32f))
+        val reader = TempReader(this)
+        val skinOk = reader.skinAvailable()
+
+        // ---- Overlay tab
+        val overlayPage = page().apply {
             addView(TextView(this@MainActivity).apply {
                 text = "ehOverlay"
                 typeface = Style.BOLD
@@ -101,32 +102,15 @@ class MainActivity : Activity() {
             addView(permButton, lp(top = 28f, height = 52f))
             addView(toggleButton, lp(top = 12f, height = 52f))
             addView(hideButton, lp(top = 12f, height = 52f))
-            addView(statsButton, lp(top = 12f, height = 52f))
             addView(status, lp(top = 16f))
+        }
 
-            addView(header("Settings"), lp(top = 32f))
-
-            val reader = TempReader(this@MainActivity)
-            val skinOk = reader.skinAvailable()
-            addView(label("Pill shows"), lp(top = 12f))
+        // ---- Display tab
+        val displayPage = page().apply {
+            addView(label("Pill shows"), lp())
             addView(sensorChecks(settings.pillItems, skinOk) { settings.pillItems = it }, lp())
             addView(label("Chart plots (up to ${Settings.MAX_ITEMS})"), lp(top = 16f))
             addView(sensorChecks(settings.chartItems, skinOk) { settings.chartItems = it }, lp())
-
-            addView(label("Surface sensor"), lp(top = 16f))
-            skinSpinner = Spinner(this@MainActivity).apply {
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                        if (!populating && pos in skinKeys.indices) settings.skinSensor = skinKeys[pos]
-                    }
-                    override fun onNothingSelected(p: AdapterView<*>?) {}
-                }
-            }
-            addView(skinSpinner, lp(top = 4f))
-            addView(
-                hint("Auto picks the sensor closest to the outside of the phone. Pick one to match another app's reading."),
-                lp(),
-            )
 
             addView(label("Chart time window"), lp(top = 16f))
             addView(
@@ -134,13 +118,6 @@ class MainActivity : Activity() {
                 lp(),
             )
             addView(hint("The app always records the last 60 minutes; this only changes what the chart shows."), lp())
-
-            addView(label("Recording interval while hidden"), lp(top = 16f))
-            addView(
-                radioRow(Settings.INTERVALS, "s", settings.hiddenSec) { settings.hiddenSec = it },
-                lp(),
-            )
-            addView(hint("While the overlay is showing it records every 2s. A longer interval uses less battery."), lp())
 
             val sizeLabel = label("Pill size: ${settings.sizePct}%")
             addView(sizeLabel, lp(top = 16f))
@@ -160,6 +137,31 @@ class MainActivity : Activity() {
                 })
             }, lp(top = 4f))
             addView(hint("100% is the original size."), lp())
+        }
+
+        // ---- Sensors tab
+        val sensorsPage = page().apply {
+            addView(label("Surface sensor"), lp())
+            skinSpinner = Spinner(this@MainActivity).apply {
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                        if (!populating && pos in skinKeys.indices) settings.skinSensor = skinKeys[pos]
+                    }
+                    override fun onNothingSelected(p: AdapterView<*>?) {}
+                }
+            }
+            addView(skinSpinner, lp(top = 4f))
+            addView(
+                hint("Auto picks the sensor closest to the outside of the phone. Pick one to match another app's reading."),
+                lp(),
+            )
+
+            addView(label("Recording interval while hidden"), lp(top = 16f))
+            addView(
+                radioRow(Settings.INTERVALS, "s", settings.hiddenSec) { settings.hiddenSec = it },
+                lp(),
+            )
+            addView(hint("While the overlay is showing it records every 2s. A longer interval uses less battery."), lp())
 
             addView(makeButton().apply {
                 text = "Clear history"
@@ -191,9 +193,47 @@ class MainActivity : Activity() {
                 lp(top = 8f),
             )
         }
-        setContentView(ScrollView(this).apply {
+
+        // ---- Battery tab
+        batteryScreen = BatteryScreen(this)
+        val batteryPage = batteryScreen.build()
+
+        val pages = listOf(overlayPage.scrolled(), displayPage.scrolled(), sensorsPage.scrolled(), batteryPage)
+        val names = listOf("Overlay", "Display", "Sensors", "Battery")
+        val holder = FrameLayout(this)
+        for (v in pages) holder.addView(v)
+        val tabViews = ArrayList<TextView>()
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8f), dp(8f), dp(8f), dp(4f))
+        }
+        selectTab = { i ->
+            tab = i
+            for ((j, v) in pages.withIndex()) v.visibility = if (j == i) View.VISIBLE else View.GONE
+            for ((j, t) in tabViews.withIndex()) {
+                t.setTextColor(if (j == i) BG else Style.TEXT)
+                t.background = if (j == i) rounded(Style.BATTERY, 18f) else rounded(CARD, 18f)
+            }
+            if (i == 3) batteryScreen.onResume() else batteryScreen.onPause()
+        }
+        for ((i, n) in names.withIndex()) {
+            val t = TextView(this).apply {
+                text = n
+                gravity = Gravity.CENTER
+                typeface = Style.BOLD
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setOnClickListener { selectTab(i) }
+            }
+            tabViews.add(t)
+            bar.addView(t, LinearLayout.LayoutParams(0, dp(40f), 1f).apply { setMargins(dp(4f), 0, dp(4f), 0) })
+        }
+        selectTab(savedInstanceState?.getInt("tab") ?: 0)
+
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
-            addView(content)
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+            addView(holder, LinearLayout.LayoutParams(-1, 0, 1f))
         })
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -207,6 +247,17 @@ class MainActivity : Activity() {
         super.onResume()
         populateSkin()
         refresh()
+        if (tab == 3) batteryScreen.onResume()
+    }
+
+    override fun onPause() {
+        batteryScreen.onPause()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab)
     }
 
     /** Lists every readable thermal sensor with its live temperature. */
@@ -320,8 +371,15 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER
     }
 
-    private fun rounded(color: Int) = GradientDrawable().apply {
-        cornerRadius = Style.dp(this@MainActivity, 26f)
+    private fun page() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(24f), dp(16f), dp(24f), dp(32f))
+    }
+
+    private fun LinearLayout.scrolled(): View = ScrollView(this@MainActivity).apply { addView(this@scrolled) }
+
+    private fun rounded(color: Int, radiusDp: Float = 26f) = GradientDrawable().apply {
+        cornerRadius = Style.dp(this@MainActivity, radiusDp)
         setColor(color)
     }
 
