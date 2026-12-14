@@ -100,10 +100,11 @@ object BatteryStore {
     }
 
     private fun line(tag: String, p: PowerPoint) =
-        "$tag,${p.time},${p.amps},${p.volts},${p.peakAmps},${p.level},${if (p.charging) 1 else 0}\n"
+        "$tag,${p.time},${p.amps},${p.volts},${p.peakAmps},${p.level},${if (p.charging) 1 else 0},${p.tempC}\n"
 
     private fun parse(p: List<String>): PowerPoint? = runCatching {
-        PowerPoint(p[1].toLong(), p[2].toDouble(), p[3].toDouble(), p[4].toDouble(), p[5].toInt(), p[6] == "1")
+        PowerPoint(p[1].toLong(), p[2].toDouble(), p[3].toDouble(), p[4].toDouble(), p[5].toInt(), p[6] == "1",
+            p.getOrNull(7)?.toDoubleOrNull() ?: Double.NaN)
     }.getOrNull()
 
     private fun load(now: Long) {

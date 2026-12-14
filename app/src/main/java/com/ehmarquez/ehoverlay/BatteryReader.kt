@@ -31,6 +31,9 @@ class BatteryReader(private val context: Context, private val settings: Settings
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val plugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         var mv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        // EXTRA_TEMPERATURE is tenths of a degree Celsius.
+        val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val tempC = if (tenths != Int.MIN_VALUE && tenths in 1..1500) tenths / 10.0 else Double.NaN
 
         var raw = manager?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0L
         if (raw == 0L || raw == Long.MIN_VALUE) raw = readSysfs("current_now") ?: 0L
@@ -70,6 +73,7 @@ class BatteryReader(private val context: Context, private val settings: Settings
             rawCurrent = raw,
             rawVolts = mv,
             chargeUah = counter.coerceAtLeast(0),
+            tempC = tempC,
         )
     }
 
