@@ -177,14 +177,30 @@ class MainActivity : Activity() {
 
             addView(header("Sensors this phone exposes"), lp(top = 32f))
             val zones = TempReader.listZones()
-            addView(
-                text(
-                    if (zones.isEmpty()) "No thermal sensors are readable by apps on this phone. Only battery temperature is available."
-                    else zones.joinToString("\n") { "${it.first}: ${String.format("%.1f", it.second)}°" },
-                    12f, Style.TEXT_DIM,
-                ),
-                lp(top = 8f),
-            )
+            val lines = zones.map { "${it.first}: ${String.format("%.1f", it.second)}°" }
+            if (lines.isEmpty()) {
+                addView(
+                    text("No thermal sensors are readable by apps on this phone. Only battery temperature is available.", 12f, Style.TEXT_DIM),
+                    lp(top = 8f),
+                )
+            } else {
+                val shown = 5
+                val list = text("", 12f, Style.TEXT_DIM)
+                val toggle = text("", 14f, Style.BATTERY).apply {
+                    typeface = Style.BOLD
+                    setPadding(0, dp(10f), 0, dp(10f))
+                }
+                var expanded = false
+                fun update() {
+                    list.text = (if (expanded) lines else lines.take(shown)).joinToString("\n")
+                    toggle.text = if (expanded) "Show less ▴" else "Show all ${lines.size} ▾"
+                    toggle.visibility = if (lines.size > shown) View.VISIBLE else View.GONE
+                }
+                toggle.setOnClickListener { expanded = !expanded; update() }
+                update()
+                addView(list, lp(top = 8f))
+                addView(toggle, lp())
+            }
             addView(
                 hint(
                     "Surface temperature uses a skin-type sensor when one is listed above (e.g. skin-therm). " +
