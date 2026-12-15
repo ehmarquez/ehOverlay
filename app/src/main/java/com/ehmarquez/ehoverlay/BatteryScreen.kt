@@ -55,6 +55,7 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
     private var rangeMin = 60
     private var sessionStart = -1L
     private var xByLevel = false
+    private var sessionsOpen = false
     private var initialised = false
 
     private val refresh = object : Runnable {
@@ -267,29 +268,57 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
         }
     }
 
+    private fun rangeLabel(): String = when {
+        rangeMin >= 1440 -> "24 hours"
+        rangeMin >= 60 -> "${rangeMin / 60} hour${if (rangeMin >= 120) "s" else ""}"
+        else -> "$rangeMin minutes"
+    }
+
     private fun renderSessions(sessions: List<ChargeSession>) {
         sessionBox.removeAllViews()
         if (sessions.isEmpty()) {
             sessionBox.addView(text("None yet. A session is recorded each time you plug in while the overlay is running.", 12f, Style.TEXT_DIM))
             return
         }
-        for (s in sessions) {
-            val st = PowerMath.stats(scaled(s.points)) ?: continue
+        fun rowText(s: ChargeSession): String? {
+            val st = PowerMath.stats(scaled(s.points)) ?: return null
             val active = BatteryStore.isChargingSessionActive() && s === sessions.first()
             val head = if (active) "Charging now" else dateFmt().format(Date(s.start))
-            val row = TextView(this).apply {
-                text = "$head  ·  ${s.startLevel}% → ${s.endLevel}%  ·  ${dur(s.end - s.start)}\n" +
-                    "peak ${fmt(st.peakChargeW)} W / ${fmt(st.peakChargeA, 1)} A  ·  avg ${fmt(st.avgChargeW)} W"
-                setTextColor(Style.TEXT)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
-                background = rounded(if (s.start == sessionStart) SELECTED else CARD, 12f)
-                setOnClickListener {
+            return "$head  ·  ${s.startLevel}% → ${s.endLevel}%  ·  ${dur(s.end - s.start)}\n" +
+                "peak ${fmt(st.peakChargeW)} W / ${fmt(st.peakChargeA, 1)} A  ·  avg ${fmt(st.avgChargeW)} W"
+        }
+        fun rowView(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+            text = label
+            setTextColor(Style.TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            background = rounded(color, 12f)
+            setOnClickListener { onClick() }
+        }
+
+        // Collapsed: one row for the selected session (or a hint when a time range is shown).
+        val chosen = sessions.firstOrNull { it.start == sessionStart }
+        val arrow = if (sessionsOpen) "▴" else "▾"
+        val headLabel = (chosen?.let { rowText(it) } ?: "Showing the last ${rangeLabel()}\nTap to pick a charging session") +
+            "   $arrow"
+        sessionBox.addView(
+            rowView(headLabel, if (chosen != null) SELECTED else CARD) {
+                sessionsOpen = !sessionsOpen
+                renderSessions(sessions)
+            },
+            lp(top = 6f),
+        )
+        if (!sessionsOpen) return
+        for (s in sessions) {
+            val label = rowText(s) ?: continue
+            sessionBox.addView(
+                rowView(label, if (s.start == sessionStart) SELECTED else CARD) {
                     sessionStart = s.start
+                    sessionsOpen = false
                     render()
-                }
-            }
-            sessionBox.addView(row, lp(top = 6f))
+                },
+                lp(top = 6f),
+            )
         }
     }
 
