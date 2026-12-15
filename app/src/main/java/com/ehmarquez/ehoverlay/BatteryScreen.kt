@@ -252,7 +252,8 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             else -> "Idle"
         }
         liveText.setTextColor(if (s.amps > PowerMath.IDLE_A) Style.COOL else Style.TEXT)
-        liveText.text = "$what  ${fmt(abs(w))} W  ·  ${fmt(abs(amps), 2)} A  ·  ${fmt(s.volts, 2)} V  ·  ${s.level}%"
+        liveText.text = "$what  ${fmt(abs(w))} W  ·  ${fmt(abs(amps), 2)} A  ·  ${fmt(s.volts, 2)} V  ·  ${s.level}%" +
+            tempPart(s.tempC)
     }
 
     private fun renderRanges() {
@@ -294,20 +295,26 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
 
     private fun renderModeRow(isSession: Boolean) {
         modeRow.removeAllViews()
-        modeRow.visibility = if (isSession) View.VISIBLE else View.GONE
-        if (!isSession) return
-        modeRow.addView(chip("Over time", !xByLevel) { xByLevel = false; render() })
-        modeRow.addView(chip("By charge %", xByLevel) { xByLevel = true; render() })
+        if (isSession) {
+            modeRow.addView(chip("Over time", !xByLevel) { xByLevel = false; render() })
+            modeRow.addView(chip("By charge %", xByLevel) { xByLevel = true; render() })
+        }
+        modeRow.addView(chip("Temp line", settings.showBatteryTemp) {
+            settings.showBatteryTemp = !settings.showBatteryTemp
+            render()
+        })
     }
 
     private fun renderChart(points: List<PowerPoint>, domain: Pair<Long, Long>, byLevel: Boolean) {
+        chart.setShowTemp(settings.showBatteryTemp)
         val vAvg = if (points.isEmpty()) 3.9 else points.sumOf { it.volts } / points.size
         if (byLevel) {
             val curve = PowerMath.levelCurve(points)
             val pts = curve.map {
                 PowerChartView.Pt(
-                    it.level.toDouble(), it.avgW, it.avgA,
-                    "${it.level}%  ·  ${fmt(it.avgW)} W  ·  ${fmt(it.avgA, 2)} A", false,
+                    it.level.toDouble(), it.avgA, it.avgT,
+                    "${it.level}%  ·  ${fmt(it.avgW)} W  ·  ${fmt(it.avgA, 2)} A" + tempPart(it.avgT) +
+                        "  ·  ${fmt(it.avgV, 2)} V", false,
                 )
             }
             val lo = curve.firstOrNull()?.level ?: 0
@@ -320,8 +327,9 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
                 val gap = i > 0 && p.time - points[i - 1].time > 5 * MINUTE_MS
                 pts.add(
                     PowerChartView.Pt(
-                        (p.time - domain.first).toDouble(), p.watts, p.amps,
-                        "${timeFmt.format(Date(p.time))}  ·  ${p.level}%  ·  ${fmt(p.watts)} W  ·  ${fmt(p.amps, 2)} A", gap,
+                        (p.time - domain.first).toDouble(), p.amps, p.tempC,
+                        "${timeFmt.format(Date(p.time))}  ·  ${p.level}%  ·  ${fmt(p.watts)} W  ·  ${fmt(p.amps, 2)} A" +
+                            tempPart(p.tempC) + "  ·  ${fmt(p.volts, 2)} V", gap,
                     )
                 )
             }
@@ -343,6 +351,11 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             kv("Period", "${timeFmt.format(Date(st.start))} – ${timeFmt.format(Date(st.end))}  (${dur(st.end - st.start)})"),
         )
         statsBox.addView(kv("Battery", "${st.startLevel}% → ${st.endLevel}%"))
+        if (!st.maxTempC.isNaN()) {
+            statsBox.addView(
+                kv("Temperature", "avg ${fmt(st.avgTempC)}°C  ·  peak ${fmt(st.maxTempC)}°C at ${st.maxTempLevel}%"),
+            )
+        }
 
         if (st.chargeMin > 0) {
             statsBox.addView(header("CHARGING", Style.COOL), lp(top = 12f))
@@ -409,6 +422,8 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
         val k = scaleNow
         return if (k == 1.0) points else points.map { it.copy(amps = it.amps * k, peakAmps = it.peakAmps * k) }
     }
+
+    private fun tempPart(t: Double) = if (t.isNaN()) "" else "  ·  ${fmt(t)}°C"
 
     private fun fmtK(k: Double) = if (k == Math.rint(k)) k.toInt().toString() else String.format(Locale.US, "%.2f", k)
 

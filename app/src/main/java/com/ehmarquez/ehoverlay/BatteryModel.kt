@@ -18,6 +18,8 @@ data class BatterySample(
     val rawCurrent: Long,
     val rawVolts: Int,
     val chargeUah: Long = 0,
+    /** Battery temperature in °C, or NaN when the phone doesn't report it. */
+    val tempC: Double = Double.NaN,
 ) {
     val watts: Double get() = amps * volts
 }
@@ -30,6 +32,7 @@ data class PowerPoint(
     val peakAmps: Double,
     val level: Int,
     val charging: Boolean,
+    val tempC: Double = Double.NaN,
 ) {
     val watts: Double get() = amps * volts
     val peakWatts: Double get() = peakAmps * volts
@@ -49,6 +52,8 @@ class MinuteBucket {
     private var start = -1L
     private var sumI = 0.0
     private var sumV = 0.0
+    private var sumT = 0.0
+    private var nT = 0
     private var n = 0
     private var peak = 0.0
     private var level = 0
@@ -65,6 +70,7 @@ class MinuteBucket {
         if (n == 0) start = b
         sumI += s.amps
         sumV += s.volts
+        if (!s.tempC.isNaN()) { sumT += s.tempC; nT++ }
         n++
         if (abs(s.amps) > abs(peak)) peak = s.amps
         level = s.level
@@ -74,12 +80,15 @@ class MinuteBucket {
 
     /** The minute in progress, or null when empty. */
     fun current(): PowerPoint? =
-        if (n == 0) null else PowerPoint(start, sumI / n, sumV / n, peak, level, chargingN * 2 > n)
+        if (n == 0) null else PowerPoint(
+            start, sumI / n, sumV / n, peak, level, chargingN * 2 > n,
+            if (nT > 0) sumT / nT else Double.NaN,
+        )
 
     fun flush(): PowerPoint? = current().also { reset() }
 
     fun reset() {
-        start = -1L; sumI = 0.0; sumV = 0.0; n = 0; peak = 0.0; level = 0; chargingN = 0
+        start = -1L; sumI = 0.0; sumV = 0.0; sumT = 0.0; nT = 0; n = 0; peak = 0.0; level = 0; chargingN = 0
     }
 }
 
@@ -148,10 +157,17 @@ class PowerStats(
     val peakDischargeW: Double,
     val peakDischargeA: Double,
     val peakDischargeAt: PowerPoint?,
+    /** Battery temperature over the period; NaN when none was recorded. */
+    val avgTempC: Double = Double.NaN,
+    val maxTempC: Double = Double.NaN,
+    val maxTempLevel: Int = 0,
 )
 
 class LevelBand(val from: Int, val to: Int, val minutes: Int, val avgW: Double, val avgA: Double)
-class LevelAvg(val level: Int, val minutes: Int, val avgW: Double, val avgA: Double)
+class LevelAvg(
+    val level: Int, val minutes: Int, val avgW: Double, val avgA: Double,
+    val avgV: Double = 0.0, val avgT: Double = Double.NaN,
+)
 
 object PowerMath {
     /** Readings smaller than this (amps) count as idle, not charging or using power. */
@@ -180,6 +196,7 @@ object PowerMath {
                 if (pa * p.volts > peakDW) { peakDW = pa * p.volts; peakDA = pa; peakDAt = p }
             }
         }
+        val temps = points.filter { !it.tempC.isNaN() }
         return PowerStats(
             start = points.first().time, end = points.last().time + MINUTE_MS,
             startLevel = points.first().level, endLevel = points.last().level,
@@ -191,13 +208,20 @@ object PowerMath {
             avgDischargeA = if (dischargeMin > 0) sumDA / dischargeMin else 0.0,
             peakChargeW = peakCW, peakChargeA = peakCA, peakChargeAt = peakCAt,
             peakDischargeW = peakDW, peakDischargeA = peakDA, peakDischargeAt = peakDAt,
+            avgTempC = temps.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.tempC }.average() },
+            maxTempC = temps.maxOfOrNull { it.tempC } ?: Double.NaN,
+            maxTempLevel = temps.maxByOrNull { it.tempC }?.level ?: 0,
         )
     }
 
     /** Average power and current at each battery percentage. */
     fun levelCurve(points: List<PowerPoint>): List<LevelAvg> =
         points.groupBy { it.level }.toSortedMap().map { (lvl, ps) ->
-            LevelAvg(lvl, ps.size, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size)
+            LevelAvg(
+                lvl, ps.size, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size,
+                ps.sumOf { it.volts } / ps.size,
+                ps.filter { !it.tempC.isNaN() }.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.tempC }.average() },
+            )
         }
 
     /** Average power and current in each [step]% band from [lo] to [hi]. */

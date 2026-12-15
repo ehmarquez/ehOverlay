@@ -61,6 +61,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("flip_sign", false)
         set(v) = prefs.edit().putBoolean("flip_sign", v).apply()
 
+    /** Whether the battery temperature line shows on the power chart. */
+    var showBatteryTemp: Boolean
+        get() = prefs.getBoolean("show_batt_temp", true)
+        set(v) = prefs.edit().putBoolean("show_batt_temp", v).apply()
+
     /** Thermal-zone name to use for surface temperature, or "auto". */
     var skinSensor: String
         get() = prefs.getString("skin_sensor", "auto") ?: "auto"
