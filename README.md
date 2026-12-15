@@ -9,7 +9,7 @@ A floating, see-through overlay for Android that shows your phone's temperatures
 
 ## Battery stats
 
-Open **Battery stats** in the app to see charging speed and power use in watts and amps.
+Open the **Battery** tab in the app to see charging speed and power use in watts and amps.
 
 - **Charging sessions**: each plug-in is recorded (last 10). Pick one, for example right after unplugging, to see its power curve over time or by charge %, the maximum power and when it happened, the time from 20% to 80%, and the average power in each 10% band.
 - **Time ranges** (15m, 1h, 3h, 6h, 24h) show the power trend for a stretch such as a gaming session, with average and peak draw, and energy used in Wh and mAh. Touch the chart to read exact values.
