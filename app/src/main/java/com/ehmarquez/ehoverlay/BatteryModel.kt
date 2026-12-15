@@ -172,6 +172,9 @@ class LevelAvg(
 object PowerMath {
     /** Readings smaller than this (amps) count as idle, not charging or using power. */
     const val IDLE_A = 0.01
+
+    /** Below this a battery sitting at its top level is holding, not charging. */
+    const val HOLD_A = 0.5
     private const val HOURS_PER_POINT = MINUTE_MS / 3_600_000.0
 
     fun stats(points: List<PowerPoint>): PowerStats? {
@@ -215,24 +218,43 @@ object PowerMath {
     }
 
     /** Average power and current at each battery percentage. */
-    fun levelCurve(points: List<PowerPoint>): List<LevelAvg> =
-        points.groupBy { it.level }.toSortedMap().map { (lvl, ps) ->
+    fun levelCurve(points: List<PowerPoint>): List<LevelAvg> {
+        // Drop trailing readings where the battery just sits at its final level (e.g. an 80% charge limit),
+        // so the hold does not drag that level's average down.
+        var end = points.size
+        val topLevel = points.maxOfOrNull { it.level } ?: 0
+        while (end > 1 && points[end - 1].level == topLevel && abs(points[end - 1].amps) < HOLD_A &&
+            points[end - 2].level == topLevel
+        ) end--
+        return points.subList(0, end).groupBy { it.level }.toSortedMap().map { (lvl, ps) ->
             LevelAvg(
                 lvl, ps.size, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size,
                 ps.sumOf { it.volts } / ps.size,
                 ps.filter { !it.tempC.isNaN() }.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.tempC }.average() },
             )
         }
+    }
 
-    /** Average power and current in each [step]% band from [lo] to [hi]. */
+    /**
+     * Average power and current in each [step]% band from [lo] to [hi]. A band runs from the first
+     * reading at or above its lower edge to the first reading at or above its upper edge, so time spent
+     * sitting at a full-charge limit (e.g. 80%) after the band is done is not counted in it.
+     */
     fun bands(points: List<PowerPoint>, lo: Int = 20, hi: Int = 80, step: Int = 10): List<LevelBand> {
         val out = ArrayList<LevelBand>()
         var b = lo
         while (b < hi) {
             val top = b + step
-            val ps = points.filter { it.level >= b && (it.level < top || (top >= hi && it.level <= hi)) }
-            if (ps.isNotEmpty()) {
-                out.add(LevelBand(b, top, ps.size, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size))
+            val enterIdx = points.indexOfFirst { it.level >= b }
+            if (enterIdx >= 0) {
+                val exitIdx = (enterIdx until points.size).firstOrNull { points[it].level >= top } ?: -1
+                val ps = points.subList(enterIdx, if (exitIdx >= 0) exitIdx else points.size)
+                if (ps.isNotEmpty()) {
+                    val minutes = if (exitIdx >= 0) {
+                        max(1L, (points[exitIdx].time - points[enterIdx].time) / MINUTE_MS).toInt()
+                    } else ps.size
+                    out.add(LevelBand(b, top, minutes, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size))
+                }
             }
             b = top
         }
