@@ -340,13 +340,17 @@ class MainActivity : Activity() {
             boxes[sensor] = box
             col.addView(box)
         }
+        var reverting = false
         for ((sensor, box) in boxes) {
             box.setOnCheckedChangeListener { _, _ ->
+                if (reverting) return@setOnCheckedChangeListener
                 val chosen = Sensor.values().filter { boxes[it]!!.isChecked }
                 if (chosen.isEmpty() || chosen.size > Settings.MAX_ITEMS) {
-                    // Keep at least one and at most MAX_ITEMS.
-                    box.setOnCheckedChangeListener(null)
+                    // Keep at least one and at most MAX_ITEMS. Guard the flip-back instead of
+                    // removing the listener, which would leave this checkbox dead afterwards.
+                    reverting = true
                     box.isChecked = !box.isChecked
+                    reverting = false
                     return@setOnCheckedChangeListener
                 }
                 onChange(chosen)
