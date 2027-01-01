@@ -49,6 +49,8 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
     private lateinit var cellInfo: TextView
     private lateinit var customRow: LinearLayout
     private lateinit var capInfo: TextView
+    private lateinit var labelField: EditText
+    private lateinit var labelRow: LinearLayout
     private var scaleNow = 1.0
 
     // Selection: a time range in minutes, or a charging session identified by its start time.
@@ -93,7 +95,7 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             addView(
                 text(
                     "Power going into (+) or out of the battery, from its voltage and current. " +
-                        "Recorded while the overlay is running, hidden or not.", 12f, Style.TEXT_DIM,
+                        "Recorded while recording is running, hidden or not. With auto-start on, plugging in starts it.", 12f, Style.TEXT_DIM,
                 ),
                 lp(top = 4f),
             )
@@ -104,12 +106,31 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
                 isHorizontalScrollBarEnabled = false
                 addView(rangeRow)
             }, lp(top = 6f))
-            addView(label("Charging sessions"), lp(top = 16f))
+            addView(label("Charging sessions (last 50 kept)"), lp(top = 16f))
             addView(sessionBox, lp(top = 6f))
 
-            addView(modeRow, lp(top = 16f))
+            addView(HorizontalScrollView(this@BatteryScreen).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(modeRow)
+            }, lp(top = 16f))
             addView(chart, lp(top = 8f))
+            addView(text("Drag on the chart to inspect a minute.", 11f, Style.TEXT_DIM), lp(top = 2f))
             addView(statsBox, lp(top = 8f))
+            labelField = EditText(this@BatteryScreen).apply {
+                hint = "Name this charger/session (e.g. 65W USB-C)"
+                setTextColor(Style.TEXT)
+                setHintTextColor(Style.TEXT_DIM)
+                setSingleLine()
+            }
+            labelRow = fieldRow("Session name", labelField, "Save") {
+                if (sessionStart >= 0) BatteryStore.setLabel(sessionStart, labelField.text.toString())
+                render()
+            }
+            addView(labelRow, lp(top = 12f))
+            addView(
+                button("Export sessions as CSV") { exportCsv() },
+                lp(top = 12f, height = 48f),
+            )
 
             addView(
                 button("Clear battery stats") {
@@ -228,6 +249,11 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             raw = log.filter { it.time >= from - MINUTE_MS }
             domain = from to now
         }
+        labelRow.visibility = if (session != null) View.VISIBLE else View.GONE
+        if (session != null && labelField.tag != session.start) {
+            labelField.tag = session.start
+            labelField.setText(session.label)
+        }
         val points = scaled(raw)
         renderModeRow(session != null)
         renderChart(points, domain, session != null && xByLevel)
@@ -240,7 +266,7 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
     private fun renderLive(now: Long) {
         val s = BatteryStore.latest
         if (s == null || now - s.time > 20_000) {
-            liveText.text = "Not recording. Start the overlay (it can be hidden) to record battery power."
+            liveText.text = if (settings.autoStartCharging) "Not recording. Plug in to auto-start, or start recording on the Overlay tab." else "Not recording — sessions will be missed. Start recording on the Overlay tab, or enable auto-start there."
             liveText.setTextColor(Style.TEXT_DIM)
             return
         }
@@ -277,15 +303,23 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
     private fun renderSessions(sessions: List<ChargeSession>) {
         sessionBox.removeAllViews()
         if (sessions.isEmpty()) {
-            sessionBox.addView(text("None yet. A session is recorded each time you plug in while the overlay is running.", 12f, Style.TEXT_DIM))
+            sessionBox.addView(text("None yet. Plug in with auto-start on (Overlay tab) and the session records itself.", 12f, Style.TEXT_DIM))
             return
         }
         fun rowText(s: ChargeSession): String? {
             val st = PowerMath.stats(scaled(s.points)) ?: return null
             val active = BatteryStore.isChargingSessionActive() && s === sessions.first()
             val head = if (active) "Charging now" else dateFmt().format(Date(s.start))
-            return "$head  ·  ${s.startLevel}% → ${s.endLevel}%  ·  ${dur(s.end - s.start)}\n" +
-                "peak ${fmt(st.peakChargeW)} W / ${fmt(st.peakChargeA, 1)} A  ·  avg ${fmt(st.avgChargeW)} W"
+            val tag = listOf(
+                s.label, s.plugLabel,
+                if (s.truncated) "partial" else "",
+                if (s.points.size < 2) "short" else "",
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            return "$head  ·  ${s.startLevel}% → ${s.endLevel}%  ·  ${dur(s.end - s.start)}" +
+                (if (tag.isNotEmpty()) "  ·  $tag" else "") + "\n" +
+                "peak ${fmt(st.peakChargeW)} W / ${fmt(st.peakChargeA, 1)} A  ·  avg ${fmt(st.avgChargeW)} W" +
+                "  ·  +${fmt(st.inWh, 1)} Wh" +
+                (if (!st.maxTempC.isNaN()) "  ·  batt peak ${fmt(st.maxTempC)}°C" else "")
         }
         fun rowView(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
             text = label
@@ -328,41 +362,55 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             modeRow.addView(chip("Over time", !xByLevel) { xByLevel = false; render() })
             modeRow.addView(chip("By charge %", xByLevel) { xByLevel = true; render() })
         }
-        modeRow.addView(chip("Temp line", settings.showBatteryTemp) {
-            settings.showBatteryTemp = !settings.showBatteryTemp
-            render()
-        })
+        for ((label, key) in listOf("Batt °C" to "battery", "CPU °C" to "cpu", "Surface °C" to "skin", "No temp" to "off")) {
+            modeRow.addView(chip(label, settings.tempSeries == key) {
+                settings.tempSeries = key
+                render()
+            })
+        }
+    }
+
+    private fun tempOf(p: PowerPoint): Double = when (settings.tempSeries) {
+        "cpu" -> p.cpuC
+        "skin" -> p.skinC
+        else -> p.tempC
     }
 
     private fun renderChart(points: List<PowerPoint>, domain: Pair<Long, Long>, byLevel: Boolean) {
-        chart.setShowTemp(settings.showBatteryTemp)
-        val vAvg = if (points.isEmpty()) 3.9 else points.sumOf { it.volts } / points.size
+        val series = settings.tempSeries
+        chart.setShowTemp(
+            series != "off",
+            when (series) { "cpu" -> "CPU temp"; "skin" -> "Surface temp"; else -> "Battery temp" },
+        )
         if (byLevel) {
             val curve = PowerMath.levelCurve(points)
             val pts = curve.map {
+                val t = when (series) { "cpu" -> it.avgCpu; "skin" -> it.avgSkin; else -> it.avgT }
                 PowerChartView.Pt(
-                    it.level.toDouble(), it.avgA, it.avgT,
-                    "${it.level}%  ·  ${fmt(it.avgW)} W  ·  ${fmt(it.avgA, 2)} A" + tempPart(it.avgT) +
+                    it.level.toDouble(), it.avgW, t,
+                    "${it.level}%  ·  ${fmt(it.avgW)} W  ·  ${fmt(it.avgA, 2)} A" +
+                        tempPart("batt", it.avgT) + tempPart("cpu", it.avgCpu) + tempPart("skin", it.avgSkin) +
                         "  ·  ${fmt(it.avgV, 2)} V", false,
                 )
             }
             val lo = curve.firstOrNull()?.level ?: 0
             val hi = curve.lastOrNull()?.level ?: 100
-            chart.setData(pts, lo.toDouble(), max(hi, lo + 1).toDouble(), vAvg) { "${it.toInt()}%" }
+            chart.setData(pts, lo.toDouble(), max(hi, lo + 1).toDouble()) { "${it.toInt()}%" }
         } else {
             val timeFmt = DateFormat.getTimeFormat(this)
             val pts = ArrayList<PowerChartView.Pt>()
             for ((i, p) in points.withIndex()) {
-                val gap = i > 0 && p.time - points[i - 1].time > 5 * MINUTE_MS
+                val gap = i > 0 && p.time - points[i - 1].time > 150_000
                 pts.add(
                     PowerChartView.Pt(
-                        (p.time - domain.first).toDouble(), p.amps, p.tempC,
+                        (p.time - domain.first).toDouble(), p.watts, tempOf(p),
                         "${timeFmt.format(Date(p.time))}  ·  ${p.level}%  ·  ${fmt(p.watts)} W  ·  ${fmt(p.amps, 2)} A" +
-                            tempPart(p.tempC) + "  ·  ${fmt(p.volts, 2)} V", gap,
+                            tempPart("batt", p.tempC) + tempPart("cpu", p.cpuC) + tempPart("skin", p.skinC) +
+                            "  ·  ${fmt(p.volts, 2)} V", gap,
                     )
                 )
             }
-            chart.setData(pts, 0.0, (domain.second - domain.first).toDouble(), vAvg) {
+            chart.setData(pts, 0.0, (domain.second - domain.first).toDouble()) {
                 timeFmt.format(Date(domain.first + it.toLong()))
             }
         }
@@ -380,6 +428,16 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             kv("Period", "${timeFmt.format(Date(st.start))} – ${timeFmt.format(Date(st.end))}  (${dur(st.end - st.start)})"),
         )
         statsBox.addView(kv("Battery", "${st.startLevel}% → ${st.endLevel}%"))
+        if (st.gapMinutes > 0) {
+            statsBox.addView(
+                kv(
+                    "Coverage",
+                    "${st.coveragePct}% recorded · ${st.gapMinutes}m gap" +
+                        (if (st.largestGapMinutes > 0) " (largest ${st.largestGapMinutes}m)" else "") +
+                        " — totals only count recorded minutes",
+                ),
+            )
+        }
         if (!st.maxTempC.isNaN()) {
             statsBox.addView(
                 kv("Temperature", "avg ${fmt(st.avgTempC)}°C  ·  peak ${fmt(st.maxTempC)}°C at ${st.maxTempLevel}%"),
@@ -428,8 +486,80 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
             )
             for (b in PowerMath.bands(points)) {
                 statsBox.addView(
-                    kv("${b.from}–${b.to}%", "${fmt(b.avgW)} W  ·  ${fmt(b.avgA, 2)} A  ·  ${b.minutes}m"),
+                    kv(
+                        "${b.from}–${b.to}%",
+                        "${fmt(b.avgW)} W  ·  ${fmt(b.avgA, 2)} A  ·  ${b.minutes}m" +
+                            tempPart("batt", b.avgT) + tempPart("skin", b.avgSkin),
+                    ),
                 )
+            }
+            renderInsights(points, timeFmt)
+        }
+    }
+
+    /** The temperature story: rise, peaks, time hot, and any sustained power drop. */
+    private fun renderInsights(points: List<PowerPoint>, timeFmt: java.text.DateFormat) {
+        val ins = PowerMath.insights(points) ?: return
+        statsBox.addView(header("HEAT vs POWER", Style.SKIN), lp(top = 14f))
+        if (!ins.startTempC.isNaN() && !ins.endTempC.isNaN()) {
+            val delta = ins.endTempC - ins.startTempC
+            statsBox.addView(
+                kv(
+                    "Battery temp",
+                    "${fmt(ins.startTempC)}° → ${fmt(ins.endTempC)}°C (${if (delta >= 0) "+" else ""}${fmt(delta)}°)" +
+                        (ins.peakTempAt?.let { "  ·  peak ${fmt(ins.peakTempC)}° at ${timeFmt.format(Date(it.time))}, ${it.level}%" } ?: ""),
+                ),
+            )
+        }
+        val peaks = listOfNotNull(
+            if (!ins.peakSkinC.isNaN()) "surface peak ${fmt(ins.peakSkinC)}°C" else null,
+            if (!ins.peakCpuC.isNaN()) "CPU peak ${fmt(ins.peakCpuC)}°C" else null,
+        )
+        if (peaks.isNotEmpty()) statsBox.addView(kv("Other temps", peaks.joinToString("  ·  ")))
+        if (!ins.tempAtPeakPowerC.isNaN()) {
+            statsBox.addView(
+                kv(
+                    "At peak power",
+                    "battery ${fmt(ins.tempAtPeakPowerC)}°C" + tempPart("surface", ins.skinAtPeakPowerC),
+                ),
+            )
+        }
+        if (ins.minutesAbove35 > 0) {
+            statsBox.addView(
+                kv(
+                    "Time hot",
+                    "${ins.minutesAbove35}m above 35°C" +
+                        (if (ins.minutesAbove40 > 0) "  ·  ${ins.minutesAbove40}m above 40°C" else ""),
+                ),
+            )
+        }
+        val d = ins.drop
+        if (d != null) {
+            val levelRise = d.toLevel - d.fromLevel
+            statsBox.addView(
+                kv(
+                    "Power drop",
+                    "${fmt(d.fromW)} W → ${fmt(d.toW)} W (−${fmt(d.pct, 0)}%) between " +
+                        "${timeFmt.format(Date(d.fromTime))} and ${timeFmt.format(Date(d.toTime))}, " +
+                        "level ${d.fromLevel}% → ${d.toLevel}%" +
+                        tempPart("batt", d.fromTempC) + (if (!d.toTempC.isNaN()) " → ${fmt(d.toTempC)}°" else "") +
+                        tempPart("skin", d.fromSkinC) + (if (!d.toSkinC.isNaN()) " → ${fmt(d.toSkinC)}°" else "") +
+                        (if (levelRise <= 10) ". Small level rise, so heat is the likely cause."
+                         else ". Level rose a lot too, so some of this is normal taper."),
+                ),
+            )
+        } else if (points.size >= 10) {
+            statsBox.addView(kv("Power drop", "No sustained drop of 25%+ detected."))
+        }
+    }
+
+    private fun exportCsv() {
+        val act = activity as? MainActivity ?: return
+        act.requestExport { uri ->
+            runCatching {
+                act.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                    it.write(BatteryStore.exportCsv(scaleNow))
+                }
             }
         }
     }
@@ -453,6 +583,8 @@ class BatteryScreen(private val activity: Activity) : ContextWrapper(activity) {
     }
 
     private fun tempPart(t: Double) = if (t.isNaN()) "" else "  ·  ${fmt(t)}°C"
+
+    private fun tempPart(name: String, t: Double) = if (t.isNaN()) "" else "  ·  $name ${fmt(t)}°"
 
     private fun fmtK(k: Double) = if (k == Math.rint(k)) k.toInt().toString() else String.format(Locale.US, "%.2f", k)
 

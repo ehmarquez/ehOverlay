@@ -47,6 +47,12 @@ class OverlayService : Service() {
     private lateinit var params: WindowManager.LayoutParams
     private var isExpanded = false
 
+    /** True when this run was auto-started by charging: stops itself on unplug. */
+    private var autoStarted = false
+
+    /** False when recording without overlay permission (no window, recording only). */
+    private var overlayAdded = false
+
     // Must stay a field: SharedPreferences only holds a weak reference to its listeners.
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> applySettings() }
 
@@ -54,8 +60,21 @@ class OverlayService : Service() {
         override fun run() {
             val s = reader.read()
             history.add(s)
-            BatteryStore.record(batteryReader.read())
-            if (!hidden) {
+            val batt = batteryReader.read().copy(
+                cpuC = s.cpuRaw.toDouble(),
+                skinC = s.skin.toDouble(),
+                thermalStatus = s.thermalStatus,
+            )
+            BatteryStore.record(batt)
+            if (!batt.plugged) {
+                AutoStart.setSuppressed(this@OverlayService, false)
+                if (autoStarted) {
+                    // Unplugged: the session is captured; stop and re-arm for the next plug-in.
+                    stopSelf()
+                    return
+                }
+            }
+            if (!hidden && overlayAdded) {
                 pill.update(s)
                 if (isExpanded) refreshExpanded()
             }
@@ -83,50 +102,62 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (val action = intent?.action) {
+        when (intent?.action) {
             ACTION_STOP -> {
+                // A manual stop while plugged in wins over auto-start until the next unplug.
+                if (AutoStart.isPlugged(this)) AutoStart.setSuppressed(this, true)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_HIDE, ACTION_SHOW, ACTION_CLEAR -> {
-                if (!::root.isInitialized) {
+                if (!running) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                when (action) {
+                when (intent.action) {
                     ACTION_HIDE -> setHidden(true)
-                    ACTION_SHOW -> setHidden(false)
+                    ACTION_SHOW -> { autoStarted = false; setHidden(false) }
                     else -> clearHistory()
                 }
                 return START_NOT_STICKY
             }
         }
+        val auto = intent?.action == ACTION_START_AUTO
         startInForeground()
-        if (!::root.isInitialized) {
-            if (!AndroidSettings.canDrawOverlays(this)) {
-                stopSelf()
-                return START_NOT_STICKY
-            }
+        if (!running) {
+            autoStarted = auto
             history.load(historyFile, System.currentTimeMillis())
-            addOverlay()
+            // Recording does not need the overlay window; only the pill does.
+            if (AndroidSettings.canDrawOverlays(this)) addOverlay()
+            hidden = auto || !overlayAdded
+            if (overlayAdded && hidden) root.visibility = View.GONE
             settings.prefs.registerOnSharedPreferenceChangeListener(prefListener)
             running = true
             handler.post(tick)
+            startInForeground() // refresh the notification now that hidden is known
+        } else if (!auto) {
+            // Manual start while already recording (e.g. auto-started): show the pill.
+            autoStarted = false
+            setHidden(false)
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         if (::settings.isInitialized) settings.prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
-        if (::root.isInitialized) {
+        if (::settings.isInitialized) {
             history.save(historyFile)
             BatteryStore.stop()
             batteryReader.saveVotes()
-            if (root.isAttachedToWindow) wm.removeView(root)
         }
+        if (overlayAdded && root.isAttachedToWindow) wm.removeView(root)
+        overlayAdded = false
         running = false
         hidden = false
+        autoStarted = false
+        // Re-arm the charging job for the next plug-in.
+        runCatching { AutoStart.sync(this) }
         super.onDestroy()
     }
 
@@ -148,10 +179,19 @@ class OverlayService : Service() {
         ).build()
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(icon)
-            .setContentTitle(if (hidden) "Temperature overlay is hidden" else "Temperature overlay is on")
+            .setContentTitle(
+                when {
+                    autoStarted -> "Recording charging session"
+                    hidden -> "Temperature overlay is hidden"
+                    else -> "Temperature overlay is on"
+                }
+            )
             .setContentText(
-                if (hidden) "Still recording every ${settings.hiddenSec}s. Tap Show to bring it back."
-                else "Tap the pill for the chart. Long-press the pill to hide it."
+                when {
+                    autoStarted -> "Auto-started on plug-in. Stops when you unplug."
+                    hidden -> "Still recording every ${settings.hiddenSec}s. Tap Show to bring it back."
+                    else -> "Tap the pill for the chart. Long-press the pill to hide it."
+                }
             )
             .setContentIntent(open)
             .setOngoing(true)
@@ -192,11 +232,12 @@ class OverlayService : Service() {
 
         root.setOnTouchListener(DragListener())
         wm.addView(root, params)
+        overlayAdded = true
     }
 
     /** Settings changed (from the app's settings screen): re-apply to the live overlay. */
     private fun applySettings() {
-        if (!::root.isInitialized) return
+        if (!overlayAdded) return
         pill.configure(settings.pillItems, settings.sizePct)
         expanded.configure(settings.chartItems, settings.windowMin)
         if (isExpanded && !hidden) refreshExpanded()
@@ -218,8 +259,13 @@ class OverlayService : Service() {
     }
 
     private fun setHidden(h: Boolean) {
-        if (hidden == h) return
-        hidden = h
+        if (!h && !overlayAdded && AndroidSettings.canDrawOverlays(this)) addOverlay()
+        if (hidden == h && (h || overlayAdded)) return
+        hidden = h || !overlayAdded
+        if (!overlayAdded) {
+            startInForeground()
+            return
+        }
         if (h) {
             isExpanded = false
             pill.visibility = View.VISIBLE
@@ -327,6 +373,7 @@ class OverlayService : Service() {
         const val ACTION_HIDE = "com.ehmarquez.ehoverlay.HIDE"
         const val ACTION_SHOW = "com.ehmarquez.ehoverlay.SHOW"
         const val ACTION_CLEAR = "com.ehmarquez.ehoverlay.CLEAR"
+        const val ACTION_START_AUTO = "com.ehmarquez.ehoverlay.START_AUTO"
         const val HISTORY_FILE = "history.csv"
         private const val CHANNEL = "overlay"
         private const val NOTIF_ID = 1

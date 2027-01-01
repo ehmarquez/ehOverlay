@@ -29,7 +29,8 @@ class BatteryReader(private val context: Context, private val settings: Settings
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else 0
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val plugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val plugType = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val plugged = plugType != 0
         var mv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
         // EXTRA_TEMPERATURE is tenths of a degree Celsius.
         val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
@@ -68,12 +69,15 @@ class BatteryReader(private val context: Context, private val settings: Settings
             amps = amps,
             volts = BatteryUnits.volts(mv),
             level = pct,
-            charging = plugged && status == BatteryManager.BATTERY_STATUS_CHARGING,
+            // Plugged-in hold/full minutes belong to the session too (the taper/hold tail is
+            // often the thermally interesting part), not just BATTERY_STATUS_CHARGING.
+            charging = plugged && status != BatteryManager.BATTERY_STATUS_DISCHARGING,
             plugged = plugged,
             rawCurrent = raw,
             rawVolts = mv,
             chargeUah = counter.coerceAtLeast(0),
             tempC = tempC,
+            plugType = plugType,
         )
     }
 

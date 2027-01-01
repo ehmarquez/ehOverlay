@@ -15,6 +15,8 @@ data class TempSample(
     val cpu: Float,
     val skin: Float,
     val thermalStatus: Int,
+    /** Unsmoothed CPU temperature, for recording (the smoothed [cpu] is for display). */
+    val cpuRaw: Float = Float.NaN,
 ) {
     fun value(s: Sensor): Float = when (s) {
         Sensor.BATTERY -> battery
@@ -51,13 +53,17 @@ class TempReader(private val context: Context, private val settings: Settings = 
 
     private var cpuEma = Float.NaN
 
-    fun read(): TempSample = TempSample(
-        time = System.currentTimeMillis(),
-        battery = readBattery(),
-        cpu = readCpu(),
-        skin = readSkin(),
-        thermalStatus = readThermalStatus(),
-    )
+    fun read(): TempSample {
+        val raw = readCpuRaw()
+        return TempSample(
+            time = System.currentTimeMillis(),
+            battery = readBattery(),
+            cpu = smoothCpu(raw),
+            skin = readSkin(),
+            thermalStatus = readThermalStatus(),
+            cpuRaw = raw,
+        )
+    }
 
     fun skinAvailable(): Boolean = skinZones().isNotEmpty()
 
@@ -84,12 +90,16 @@ class TempReader(private val context: Context, private val settings: Settings = 
      * Average of the per-core CPU thermal zones (cpu-0-0-usr, mtktscpu, ...), which is how most
      * hardware-info apps arrive at one "CPU" figure. Falls back to SoC-level zones, then nothing.
      */
-    private fun readCpu(): Float {
+    private fun readCpuRaw(): Float {
         val temps = cpuZones().mapNotNull { z -> readZone(z.file).takeIf { !it.isNaN() } }
-        if (temps.isEmpty()) return Float.NaN
-        val avg = temps.sum() / temps.size
-        // Light smoothing so a single noisy sample doesn't jump the display.
-        cpuEma = if (cpuEma.isNaN()) avg else cpuEma + 0.5f * (avg - cpuEma)
+        return if (temps.isEmpty()) Float.NaN else temps.sum() / temps.size
+    }
+
+    private fun smoothCpu(raw: Float): Float {
+        if (raw.isNaN()) return Float.NaN
+        // Light smoothing so a single noisy sample doesn't jump the display. Recording
+        // uses the raw value: smoothing would shift temp-vs-power timing.
+        cpuEma = if (cpuEma.isNaN()) raw else cpuEma + 0.5f * (raw - cpuEma)
         return cpuEma
     }
 

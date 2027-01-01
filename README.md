@@ -11,9 +11,9 @@ A floating, see-through overlay for Android that shows your phone's temperatures
 
 Open the **Battery** tab in the app to see charging speed and power use in watts and amps.
 
-- **Charging sessions**: each plug-in is recorded (last 10). Pick one, for example right after unplugging, to see its power curve over time or by charge %, the maximum power and when it happened, the time from 20% to 80%, and the average power in each 10% band.
+- **Charging sessions**: each plug-in is recorded (last 50), with its plug type (AC / USB / wireless). Name a session (e.g. "65W USB-C", "car") to tell chargers apart, and use **Export sessions as CSV** for analysis outside the app. Pick one, for example right after unplugging, to see its power curve (watts) over time or by charge %, with a battery, CPU or surface temperature line overlaid, the maximum power and when it happened, the time from 20% to 80%, and the average power in each 10% band.
 - **Time ranges** (15m, 1h, 3h, 6h, 24h) show the power trend for a stretch such as a gaming session, with average and peak draw, and energy used in Wh and mAh. Touch the chart to read exact values.
-- Recording happens while the overlay service is running, including while it is hidden. A minute-by-minute log of the last 24 hours is kept.
+- Recording happens while the recording service is running, including while the overlay is hidden. With **Auto-start recording when charging** on (default), recording starts hidden when you plug in and stops when you unplug, so sessions are captured even if you forget to start it; allow unrestricted battery use when asked so Android lets it start in the background. Recording does not need the display-over-other-apps permission — only the pill does. A minute-by-minute log of the last 24 hours is kept. Sessions include plugged-in hold/full time, short top-ups are kept, sessions cut off by stopping recording are marked partial, and energy totals only count recorded minutes (gaps are shaded on the chart and coverage is shown). Each minute also stores battery, CPU and surface temperatures (average and peak) and Android's thermal status, so a session keeps its full temperature picture, not just the last hour.
 - Power is measured at the battery (voltage x current), so it is lower than what the charger supplies and includes what the phone uses at the same time. Dual-cell phones often report only one cell's current. The **Battery cells** setting on the Battery stats screen is Auto by default: it reads the rated capacity (design-capacity file or Android's power profile; you can type your own), estimates the actual capacity from the charge counter, and decides x1 or x2 from the pack voltage (7-9 V means series cells) and from a charging session of at least 10% compared with the rated capacity. Choose x1, x2 or a custom multiplier to override it. The multiplier scales amps and watts everywhere, including past sessions. Diagnostics at the bottom of the screen show the raw readings; the unit (mA or uA) and sign are detected automatically, with a switch to flip the sign if needed.
 
 ## Install
@@ -21,7 +21,7 @@ Open the **Battery** tab in the app to see charging speed and power use in watts
 1. Download the APK (from the `latest` release, or the build artifact of the latest workflow run).
 2. Open it on your phone and allow installing from that source when Android asks.
 3. Open **ehOverlay**, tap **Allow display over other apps**, switch it on for ehOverlay, and come back.
-4. Tap **Start overlay**.
+4. Tap **Start recording** (or just plug in, with auto-start on).
 
 ## What it can read
 

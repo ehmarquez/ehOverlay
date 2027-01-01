@@ -16,20 +16,20 @@ import kotlin.math.min
 import kotlin.math.pow
 
 /**
- * Power chart: battery temperature (°C) on the left axis, current (A) on the right. The filled curve
- * is the current: above the zero line the battery is charging, below it the phone is using power.
- * The dashed line is the battery temperature. The average battery voltage is shown at the top, so
- * watts = volts x amps can be worked out. Touch and drag to read the exact values at a point.
+ * Power chart: temperature (°C) on the left axis, power (W) on the right. The filled curve is
+ * power: above the zero line the battery is charging, below it the phone is using power. The
+ * dashed line is the selected temperature (battery, CPU or surface). Stretches with no recording
+ * are shaded and labelled. Touch and drag to read the exact values at a point.
  */
 class PowerChartView(context: Context) : View(context) {
 
     /** One plotted point. [x] is in the same units as the domain passed to [setData]. */
-    class Pt(val x: Double, val a: Double, val t: Double, val label: String, val gapBefore: Boolean)
+    class Pt(val x: Double, val w: Double, val t: Double, val label: String, val gapBefore: Boolean)
 
     private var pts: List<Pt> = emptyList()
     private var xMin = 0.0
     private var xMax = 1.0
-    private var vAvg = 3.9
+    private var tempLabel = "Battery temp"
     private var showTemp = true
     private var xLabel: (Double) -> String = { "" }
     private var sel = -1
@@ -65,18 +65,18 @@ class PowerChartView(context: Context) : View(context) {
 
     private fun dp(v: Float) = Style.dp(context, v)
 
-    /** Shows or hides the temperature line and its axis. */
-    fun setShowTemp(on: Boolean) {
+    /** Shows or hides the temperature line and its axis, naming it in the legend. */
+    fun setShowTemp(on: Boolean, label: String = "Battery temp") {
         showTemp = on
+        tempLabel = label
         invalidate()
     }
 
-    fun setData(points: List<Pt>, xMin: Double, xMax: Double, vAvg: Double, xLabel: (Double) -> String) {
+    fun setData(points: List<Pt>, xMin: Double, xMax: Double, xLabel: (Double) -> String) {
         if (points.size != pts.size) sel = -1
         pts = points
         this.xMin = xMin
         this.xMax = if (xMax > xMin) xMax else xMin + 1
-        this.vAvg = if (vAvg > 0.5) vAvg else 3.9
         this.xLabel = xLabel
         invalidate()
     }
@@ -115,10 +115,22 @@ class PowerChartView(context: Context) : View(context) {
             axis.color = Style.TEXT_DIM
         }
         axis.textAlign = Paint.Align.RIGHT
-        c.drawText("A", width - dp(4f), t - dp(5f), axis)
+        c.drawText("W", width - dp(4f), t - dp(5f), axis)
         if (pts.isNotEmpty()) {
-            axis.textAlign = Paint.Align.CENTER
-            c.drawText(String.format("battery %.2f V avg", vAvg), (l + r) / 2f, t - dp(5f), axis)
+            // Legend: filled swatch = power, dashed swatch = temperature.
+            val ly = t - dp(8f)
+            var lx = l + dp(6f)
+            fill.color = (Style.COOL and 0x00FFFFFF) or (0x88 shl 24)
+            c.drawRect(lx, ly - dp(4f), lx + dp(14f), ly + dp(4f), fill)
+            axis.textAlign = Paint.Align.LEFT
+            c.drawText("Power (W)", lx + dp(18f), ly + dp(3.5f), axis)
+            lx += dp(18f) + axis.measureText("Power (W)") + dp(14f)
+            if (hasTemp) {
+                c.drawLine(lx, ly, lx + dp(14f), ly, tempLine)
+                axis.color = Style.SKIN
+                c.drawText("$tempLabel (°C)", lx + dp(18f), ly + dp(3.5f), axis)
+                axis.color = Style.TEXT_DIM
+            }
         }
 
         if (pts.isEmpty()) {
@@ -126,10 +138,10 @@ class PowerChartView(context: Context) : View(context) {
             c.drawText("No data yet", (l + r) / 2f, (t + b) / 2f, axis)
             return
         }
-        // Current axis (right), with a nice step.
-        var lo = min(0.0, pts.minOf { it.a })
-        var hi = max(0.0, pts.maxOf { it.a })
-        if (hi - lo < 0.2) hi = lo + 0.2
+        // Power axis (right, watts), with a nice step.
+        var lo = min(0.0, pts.minOf { it.w })
+        var hi = max(0.0, pts.maxOf { it.w })
+        if (hi - lo < 1.0) hi = lo + 1.0
         val step = niceStep((hi - lo) / 4)
         lo = floor(lo / step) * step
         hi = ceil(hi / step) * step
@@ -154,8 +166,8 @@ class PowerChartView(context: Context) : View(context) {
         val tHi = tLo + ticks * tStep
         fun yOfT(v: Double) = b - (b - t) * ((v - tLo) / (tHi - tLo)).toFloat()
 
-        // Grid: temperature labels on the left, amps on the right.
-        val decimals = if (step < 1) (if (step < 0.1) 2 else 1) else 0
+        // Grid: temperature labels on the left, watts on the right.
+        val decimals = if (step < 1) 1 else 0
         var g = lo
         var k = 0
         while (g <= hi + step / 2) {
@@ -180,7 +192,19 @@ class PowerChartView(context: Context) : View(context) {
         axis.textAlign = Paint.Align.RIGHT
         c.drawText(xLabel(xMax), r, b + dp(16f), axis)
 
-        // Current segments, split where the data has gaps.
+        // Shade stretches with no recording so gaps aren't read as continuous data.
+        for (i in 1 until pts.size) {
+            if (!pts[i].gapBefore) continue
+            val gx0 = xOf(pts[i - 1].x); val gx1 = xOf(pts[i].x)
+            fill.color = 0x22FFFFFF
+            c.drawRect(gx0, t, gx1, b, fill)
+            if (gx1 - gx0 > dp(70f)) {
+                axis.textAlign = Paint.Align.CENTER
+                c.drawText("not recording", (gx0 + gx1) / 2f, t + dp(14f), axis)
+            }
+        }
+
+        // Power segments, split where the data has gaps.
         path.reset()
         var segStart = 0
         for (i in pts.indices) {
@@ -208,7 +232,7 @@ class PowerChartView(context: Context) : View(context) {
         // Selection readout.
         if (sel in pts.indices) {
             val p = pts[sel]
-            val px = xOf(p.x); val py = yOf(p.a)
+            val px = xOf(p.x); val py = yOf(p.w)
             grid.color = Style.TEXT_DIM
             c.drawLine(px, t, px, b, grid)
             grid.color = Style.GRID
@@ -231,13 +255,13 @@ class PowerChartView(context: Context) : View(context) {
         if (to < from) return
         if (to == from) {
             val p = pts[from]
-            c.drawCircle(xOf(p.x), yOf(p.a), dp(2f), dot)
+            c.drawCircle(xOf(p.x), yOf(p.w), dp(2f), dot)
             return
         }
         fillPath.reset()
         fillPath.moveTo(xOf(pts[from].x), zeroY)
         for (i in from..to) {
-            val x = xOf(pts[i].x); val y = yOf(pts[i].a)
+            val x = xOf(pts[i].x); val y = yOf(pts[i].w)
             fillPath.lineTo(x, y)
             if (i == from) path.moveTo(x, y) else path.lineTo(x, y)
         }

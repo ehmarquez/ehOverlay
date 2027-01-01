@@ -20,6 +20,13 @@ data class BatterySample(
     val chargeUah: Long = 0,
     /** Battery temperature in °C, or NaN when the phone doesn't report it. */
     val tempC: Double = Double.NaN,
+    /** CPU and surface temperatures in °C (NaN when unreadable), sampled in the same tick. */
+    val cpuC: Double = Double.NaN,
+    val skinC: Double = Double.NaN,
+    /** Android thermal status (0 = cool … 6 = shutdown), -1 when unknown. */
+    val thermalStatus: Int = -1,
+    /** EXTRA_PLUGGED value: 0 unplugged, 1 AC, 2 USB, 4 wireless, 8 dock. */
+    val plugType: Int = 0,
 ) {
     val watts: Double get() = amps * volts
 }
@@ -33,18 +40,43 @@ data class PowerPoint(
     val level: Int,
     val charging: Boolean,
     val tempC: Double = Double.NaN,
+    /** Minute-average CPU / surface temps, plus their minute peaks (throttling tracks peaks). */
+    val cpuC: Double = Double.NaN,
+    val skinC: Double = Double.NaN,
+    val cpuMaxC: Double = Double.NaN,
+    val skinMaxC: Double = Double.NaN,
+    /** Worst (highest) Android thermal status seen in the minute, -1 when unknown. */
+    val thermalStatus: Int = -1,
+    /** Plug type seen in the minute (see BatterySample.plugType); 0 when unplugged. */
+    val plugType: Int = 0,
 ) {
+    val plugLabel: String
+        get() = when (plugType) {
+            1 -> "AC"
+            2 -> "USB"
+            4 -> "Wireless"
+            8 -> "Dock"
+            else -> ""
+        }
     val watts: Double get() = amps * volts
     val peakWatts: Double get() = peakAmps * volts
 }
 
 /** A plug-in-to-unplug charging period, stored as one point per minute. */
-class ChargeSession(val points: MutableList<PowerPoint>) {
+class ChargeSession(
+    val points: MutableList<PowerPoint>,
+    var label: String = "",
+    /** True when recording stopped mid-session, so the end is not the real unplug. */
+    var truncated: Boolean = false,
+) {
     val start: Long get() = points.first().time
     val end: Long get() = points.last().time + MINUTE_MS
     val startLevel: Int get() = points.first().level
     val endLevel: Int get() = points.last().level
-    fun copy() = ChargeSession(ArrayList(points))
+    fun copy() = ChargeSession(ArrayList(points), label, truncated)
+
+    /** Plug type of the session (first plugged minute), e.g. "AC", "USB", "Wireless". */
+    val plugLabel: String get() = points.firstOrNull { it.plugType != 0 }?.plugLabel ?: ""
 }
 
 /** Averages raw readings into one [PowerPoint] per clock minute. */
@@ -54,6 +86,10 @@ class MinuteBucket {
     private var sumV = 0.0
     private var sumT = 0.0
     private var nT = 0
+    private var sumCpu = 0.0; private var nCpu = 0; private var maxCpu = Double.NaN
+    private var sumSkin = 0.0; private var nSkin = 0; private var maxSkin = Double.NaN
+    private var worstThermal = -1
+    private var plugType = 0
     private var n = 0
     private var peak = 0.0
     private var level = 0
@@ -71,6 +107,10 @@ class MinuteBucket {
         sumI += s.amps
         sumV += s.volts
         if (!s.tempC.isNaN()) { sumT += s.tempC; nT++ }
+        if (!s.cpuC.isNaN()) { sumCpu += s.cpuC; nCpu++; if (maxCpu.isNaN() || s.cpuC > maxCpu) maxCpu = s.cpuC }
+        if (!s.skinC.isNaN()) { sumSkin += s.skinC; nSkin++; if (maxSkin.isNaN() || s.skinC > maxSkin) maxSkin = s.skinC }
+        if (s.thermalStatus > worstThermal) worstThermal = s.thermalStatus
+        if (s.plugType != 0) plugType = s.plugType
         n++
         if (abs(s.amps) > abs(peak)) peak = s.amps
         level = s.level
@@ -83,17 +123,23 @@ class MinuteBucket {
         if (n == 0) null else PowerPoint(
             start, sumI / n, sumV / n, peak, level, chargingN * 2 > n,
             if (nT > 0) sumT / nT else Double.NaN,
+            if (nCpu > 0) sumCpu / nCpu else Double.NaN,
+            if (nSkin > 0) sumSkin / nSkin else Double.NaN,
+            maxCpu, maxSkin, worstThermal, plugType,
         )
 
     fun flush(): PowerPoint? = current().also { reset() }
 
     fun reset() {
         start = -1L; sumI = 0.0; sumV = 0.0; sumT = 0.0; nT = 0; n = 0; peak = 0.0; level = 0; chargingN = 0
+        sumCpu = 0.0; nCpu = 0; maxCpu = Double.NaN
+        sumSkin = 0.0; nSkin = 0; maxSkin = Double.NaN
+        worstThermal = -1; plugType = 0
     }
 }
 
 /** Groups charging minutes into sessions; a short blip out of charging doesn't split one. */
-class SessionTracker(private val maxSessions: Int = 10, private val graceMs: Long = 3 * MINUTE_MS) {
+class SessionTracker(private val maxSessions: Int = 50, private val graceMs: Long = 3 * MINUTE_MS) {
     var active: ChargeSession? = null
         private set
 
@@ -114,7 +160,7 @@ class SessionTracker(private val maxSessions: Int = 10, private val graceMs: Lon
     fun finishActive() {
         val a = active ?: return
         active = null
-        if (a.points.size >= 2) {
+        if (a.points.isNotEmpty()) {
             finished.add(0, a)
             while (finished.size > maxSessions) finished.removeAt(finished.size - 1)
         }
@@ -161,12 +207,25 @@ class PowerStats(
     val avgTempC: Double = Double.NaN,
     val maxTempC: Double = Double.NaN,
     val maxTempLevel: Int = 0,
-)
+    /** Minutes inside the span with no recording, and the largest single gap. */
+    val gapMinutes: Int = 0,
+    val largestGapMinutes: Int = 0,
+) {
+    val coveragePct: Int
+        get() {
+            val spanMin = ((end - start) / MINUTE_MS).toInt()
+            return if (spanMin <= 0) 100 else ((spanMin - gapMinutes) * 100 / spanMin).coerceIn(0, 100)
+        }
+}
 
-class LevelBand(val from: Int, val to: Int, val minutes: Int, val avgW: Double, val avgA: Double)
+class LevelBand(
+    val from: Int, val to: Int, val minutes: Int, val avgW: Double, val avgA: Double,
+    val avgT: Double = Double.NaN, val avgCpu: Double = Double.NaN, val avgSkin: Double = Double.NaN,
+)
 class LevelAvg(
     val level: Int, val minutes: Int, val avgW: Double, val avgA: Double,
     val avgV: Double = 0.0, val avgT: Double = Double.NaN,
+    val avgCpu: Double = Double.NaN, val avgSkin: Double = Double.NaN,
 )
 
 object PowerMath {
@@ -175,7 +234,6 @@ object PowerMath {
 
     /** Below this a battery sitting at its top level is holding, not charging. */
     const val HOLD_A = 0.5
-    private const val HOURS_PER_POINT = MINUTE_MS / 3_600_000.0
 
     fun stats(points: List<PowerPoint>): PowerStats? {
         if (points.isEmpty()) return null
@@ -184,16 +242,26 @@ object PowerMath {
         var sumCW = 0.0; var sumCA = 0.0; var sumDW = 0.0; var sumDA = 0.0
         var peakCW = 0.0; var peakCA = 0.0; var peakCAt: PowerPoint? = null
         var peakDW = 0.0; var peakDA = 0.0; var peakDAt: PowerPoint? = null
-        for (p in points) {
+        var gapMin = 0; var largestGap = 0
+        for ((i, p) in points.withIndex()) {
+            // A point covers until the next point, capped at one minute: minutes across a
+            // recording gap are not credited as if data were continuous.
+            val deltaMs = if (i + 1 < points.size) points[i + 1].time - p.time else MINUTE_MS
+            if (deltaMs > 150_000) {
+                val g = ((deltaMs - MINUTE_MS) / MINUTE_MS).toInt()
+                gapMin += g
+                if (g > largestGap) largestGap = g
+            }
+            val hours = minOf(deltaMs, MINUTE_MS).coerceAtLeast(0) / 3_600_000.0
             if (p.amps > IDLE_A) {
-                inWh += p.watts * HOURS_PER_POINT
-                inMah += p.amps * 1000 * HOURS_PER_POINT
+                inWh += p.watts * hours
+                inMah += p.amps * 1000 * hours
                 chargeMin++; sumCW += p.watts; sumCA += p.amps
                 val pa = if (p.peakAmps > 0) p.peakAmps else p.amps
                 if (pa * p.volts > peakCW) { peakCW = pa * p.volts; peakCA = pa; peakCAt = p }
             } else if (p.amps < -IDLE_A) {
-                outWh += -p.watts * HOURS_PER_POINT
-                outMah += -p.amps * 1000 * HOURS_PER_POINT
+                outWh += -p.watts * hours
+                outMah += -p.amps * 1000 * hours
                 dischargeMin++; sumDW += -p.watts; sumDA += -p.amps
                 val pa = if (p.peakAmps < 0) -p.peakAmps else -p.amps
                 if (pa * p.volts > peakDW) { peakDW = pa * p.volts; peakDA = pa; peakDAt = p }
@@ -214,6 +282,7 @@ object PowerMath {
             avgTempC = temps.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.tempC }.average() },
             maxTempC = temps.maxOfOrNull { it.tempC } ?: Double.NaN,
             maxTempLevel = temps.maxByOrNull { it.tempC }?.level ?: 0,
+            gapMinutes = gapMin, largestGapMinutes = largestGap,
         )
     }
 
@@ -231,6 +300,8 @@ object PowerMath {
                 lvl, ps.size, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size,
                 ps.sumOf { it.volts } / ps.size,
                 ps.filter { !it.tempC.isNaN() }.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.tempC }.average() },
+                ps.filter { !it.cpuC.isNaN() }.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.cpuC }.average() },
+                ps.filter { !it.skinC.isNaN() }.let { t -> if (t.isEmpty()) Double.NaN else t.map { it.skinC }.average() },
             )
         }
     }
@@ -253,7 +324,12 @@ object PowerMath {
                     val minutes = if (exitIdx >= 0) {
                         max(1L, (points[exitIdx].time - points[enterIdx].time) / MINUTE_MS).toInt()
                     } else ps.size
-                    out.add(LevelBand(b, top, minutes, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size))
+                    out.add(
+                        LevelBand(
+                            b, top, minutes, ps.sumOf { it.watts } / ps.size, ps.sumOf { it.amps } / ps.size,
+                            avgOf(ps) { it.tempC }, avgOf(ps) { it.cpuC }, avgOf(ps) { it.skinC },
+                        )
+                    )
                 }
             }
             b = top
@@ -268,6 +344,82 @@ object PowerMath {
         if (gain < 10 || st.inMah <= 0 || ratedMah <= 0) return null
         val expected = gain / 100.0 * ratedMah
         return SessionCheck(expected / st.inMah, gain, st.inMah, expected)
+    }
+
+    private fun avgOf(ps: List<PowerPoint>, f: (PowerPoint) -> Double): Double {
+        val vs = ps.map(f).filter { !it.isNaN() }
+        return if (vs.isEmpty()) Double.NaN else vs.average()
+    }
+
+    /** A sustained fall in charging power, the signature of thermal throttling (or taper). */
+    class PowerDrop(
+        val fromW: Double, val toW: Double, val fromTime: Long, val toTime: Long,
+        val fromLevel: Int, val toLevel: Int, val fromTempC: Double, val toTempC: Double,
+        val fromSkinC: Double, val toSkinC: Double,
+    ) {
+        val pct: Double get() = if (fromW > 0) (fromW - toW) / fromW * 100 else 0.0
+    }
+
+    class Insights(
+        val startTempC: Double, val endTempC: Double, val peakTempC: Double, val peakTempAt: PowerPoint?,
+        val peakSkinC: Double, val peakCpuC: Double,
+        val tempAtPeakPowerC: Double, val skinAtPeakPowerC: Double,
+        val minutesAbove35: Int, val minutesAbove40: Int,
+        val drop: PowerDrop?,
+    )
+
+    /**
+     * Temperature story of a session: rise, peaks, time hot, temperature when power peaked, and
+     * the largest sustained power drop (5-minute averages, at least 25% and 3 W), with the
+     * temperatures and levels at both ends so throttling can be told apart from level taper.
+     */
+    fun insights(points: List<PowerPoint>): Insights? {
+        if (points.isEmpty()) return null
+        val st = stats(points) ?: return null
+        val peakAt = st.peakChargeAt
+        fun firstTemp(f: (PowerPoint) -> Double) = points.firstOrNull { !f(it).isNaN() }?.let(f) ?: Double.NaN
+        fun lastTemp(f: (PowerPoint) -> Double) = points.lastOrNull { !f(it).isNaN() }?.let(f) ?: Double.NaN
+        fun maxTemp(f: (PowerPoint) -> Double) = points.map(f).filter { !it.isNaN() }.maxOrNull() ?: Double.NaN
+
+        var drop: PowerDrop? = null
+        val w = 5
+        if (points.size >= 2 * w) {
+            fun winAvg(i: Int) = points.subList(i, i + w).sumOf { it.watts } / w
+            var bestFrom = -1; var bestTo = -1; var bestDropW = 0.0
+            for (i in 0..points.size - 2 * w) {
+                val from = winAvg(i)
+                if (from < 4.0) continue
+                for (j in i + w..points.size - w) {
+                    val to = winAvg(j)
+                    val d = from - to
+                    if (d > bestDropW && d >= 3.0 && to <= from * 0.75) {
+                        bestDropW = d; bestFrom = i; bestTo = j
+                    }
+                }
+            }
+            if (bestFrom >= 0) {
+                val a = points.subList(bestFrom, bestFrom + w)
+                val b = points.subList(bestTo, bestTo + w)
+                drop = PowerDrop(
+                    winAvg(bestFrom), winAvg(bestTo),
+                    a.first().time, b.first().time,
+                    a.first().level, b.last().level,
+                    avgOf(a) { it.tempC }, avgOf(b) { it.tempC },
+                    avgOf(a) { it.skinC }, avgOf(b) { it.skinC },
+                )
+            }
+        }
+        return Insights(
+            startTempC = firstTemp { it.tempC }, endTempC = lastTemp { it.tempC },
+            peakTempC = maxTemp { it.tempC },
+            peakTempAt = points.filter { !it.tempC.isNaN() }.maxByOrNull { it.tempC },
+            peakSkinC = maxTemp { it.skinMaxC }, peakCpuC = maxTemp { it.cpuMaxC },
+            tempAtPeakPowerC = peakAt?.tempC ?: Double.NaN,
+            skinAtPeakPowerC = peakAt?.skinC ?: Double.NaN,
+            minutesAbove35 = points.count { it.tempC >= 35.0 },
+            minutesAbove40 = points.count { it.tempC >= 40.0 },
+            drop = drop,
+        )
     }
 
     /** Minutes the battery took to go from [from]% to [to]%, or null if the points don't cover both. */
