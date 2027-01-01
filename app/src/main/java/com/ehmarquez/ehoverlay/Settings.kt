@@ -61,10 +61,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("flip_sign", false)
         set(v) = prefs.edit().putBoolean("flip_sign", v).apply()
 
-    /** Whether the battery temperature line shows on the power chart. */
-    var showBatteryTemp: Boolean
-        get() = prefs.getBoolean("show_batt_temp", true)
-        set(v) = prefs.edit().putBoolean("show_batt_temp", v).apply()
+    /** Start recording automatically when charging begins (and stop on unplug). */
+    var autoStartCharging: Boolean
+        get() = prefs.getBoolean("auto_start_charging", true)
+        set(v) = prefs.edit().putBoolean("auto_start_charging", v).apply()
+
+    /** Which temperature line the power chart shows: "battery", "cpu", "skin" or "off". */
+    var tempSeries: String
+        get() = prefs.getString("temp_series", null)
+            ?: if (prefs.getBoolean("show_batt_temp", true)) "battery" else "off"
+        set(v) = prefs.edit().putString("temp_series", v).apply()
 
     /** Thermal-zone name to use for surface temperature, or "auto". */
     var skinSensor: String

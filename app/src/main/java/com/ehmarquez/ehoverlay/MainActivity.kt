@@ -11,6 +11,7 @@ import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import android.util.TypedValue
 import android.view.Gravity
@@ -38,6 +39,8 @@ class MainActivity : Activity() {
     private lateinit var permButton: Button
     private lateinit var toggleButton: Button
     private lateinit var hideButton: Button
+    private lateinit var autoCheck: CheckBox
+    private lateinit var exemptButton: Button
     private lateinit var settings: Settings
     private lateinit var skinSpinner: Spinner
     private var skinKeys: List<String> = listOf("auto")
@@ -80,6 +83,26 @@ class MainActivity : Activity() {
             }
         }
         status = text("", 14f, Style.TEXT_DIM)
+        autoCheck = CheckBox(this).apply {
+            text = "Auto-start recording when charging"
+            setTextColor(Style.TEXT)
+            buttonTintList = ColorStateList.valueOf(Style.BATTERY)
+            isChecked = settings.autoStartCharging
+            setOnCheckedChangeListener { _, checked ->
+                settings.autoStartCharging = checked
+                AutoStart.sync(this@MainActivity)
+                refresh()
+            }
+        }
+        exemptButton = makeButton().apply {
+            text = "Allow unrestricted battery use (for auto-start)"
+            setOnClickListener {
+                startActivity(
+                    Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                )
+            }
+        }
+        AutoStart.sync(this)
 
         val reader = TempReader(this)
         val skinOk = reader.skinAvailable()
@@ -103,6 +126,14 @@ class MainActivity : Activity() {
             addView(toggleButton, lp(top = 12f, height = 52f))
             addView(hideButton, lp(top = 12f, height = 52f))
             addView(status, lp(top = 16f))
+            addView(autoCheck, lp(top = 20f))
+            addView(
+                hint("Recording starts hidden when you plug in and stops when you unplug, so charging " +
+                    "sessions are captured even if you forget to start the overlay. Stopping recording " +
+                    "manually while plugged in overrides this until the next unplug."),
+                lp(),
+            )
+            addView(exemptButton, lp(top = 12f, height = 48f))
         }
 
         // ---- Display tab
@@ -268,6 +299,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private var exportCallback: ((Uri) -> Unit)? = null
+
+    /** Asks the user where to save an export file, then hands back the chosen URI. */
+    fun requestExport(onPicked: (Uri) -> Unit) {
+        exportCallback = onPicked
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/csv"
+            putExtra(Intent.EXTRA_TITLE, "ehOverlay-sessions.csv")
+        }
+        startActivityForResult(intent, 42)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 42 && resultCode == RESULT_OK) {
+            data?.data?.let { uri -> exportCallback?.invoke(uri) }
+        }
+        exportCallback = null
+    }
+
     override fun onResume() {
         super.onResume()
         populateSkin()
@@ -305,17 +357,20 @@ class MainActivity : Activity() {
         val running = OverlayService.running
         val hidden = OverlayService.hidden
         permButton.isEnabled = !canDraw
-        permButton.text = if (canDraw) "✓ Display over other apps allowed" else "1. Allow display over other apps"
-        toggleButton.isEnabled = canDraw
-        toggleButton.text = if (running) "Stop overlay" else "2. Start overlay"
-        hideButton.visibility = if (running) View.VISIBLE else View.GONE
+        permButton.text = if (canDraw) "✓ Display over other apps allowed" else "Allow display over other apps (for the pill)"
+        // Recording works without overlay permission; only the pill needs it.
+        toggleButton.text = if (running) "Stop recording" else "Start recording"
+        hideButton.visibility = if (running && canDraw) View.VISIBLE else View.GONE
         hideButton.text = if (hidden) "Show overlay" else "Hide overlay (keeps recording)"
+        val exempt = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+        exemptButton.visibility = if (settings.autoStartCharging && !exempt) View.VISIBLE else View.GONE
         status.text = when {
-            !canDraw -> "ehOverlay needs permission to draw over other apps."
-            running && hidden -> "Overlay hidden. Still recording in the background. Tap Show overlay, or use the notification."
-            running -> "Overlay running. Drag the pill anywhere. Tap it to open the chart, tap the chart to shrink it " +
+            running && hidden -> "Recording in the background (overlay hidden). Charging sessions are being captured."
+            running -> "Recording. Drag the pill anywhere. Tap it to open the chart, tap the chart to shrink it " +
                 "back. Long-press the pill, or tap — on the chart, to hide it. × stops everything."
-            else -> "Ready. Your last hour of readings is restored when you start the overlay."
+            settings.autoStartCharging -> "Not recording. Auto-start is on: recording begins when you plug in" +
+                (if (exempt) "." else " (allow unrestricted battery use below so Android lets it start).")
+            else -> "Not recording — charging sessions will be missed until you start recording or enable auto-start."
         }
     }
 
