@@ -49,24 +49,37 @@ object AutoStart {
         return (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
     }
 
-    /** Arms (or cancels) the jobs to match the setting. Safe to call repeatedly. */
+    /**
+     * Arms (or cancels) the jobs to match the setting. Safe to call repeatedly: jobs that
+     * are already pending are left alone. Re-scheduling the periodic rearm job from inside
+     * itself (or on every sync) can make it fire again immediately, looping forever and
+     * taking the app down — that was the 1.10.0 launch crash.
+     */
     fun sync(ctx: Context) {
-        val js = ctx.getSystemService(JobScheduler::class.java) ?: return
-        if (!Settings(ctx).autoStartCharging) {
-            js.cancel(CHARGING_JOB)
-            js.cancel(REARM_JOB)
-            return
+        runCatching {
+            val js = ctx.getSystemService(JobScheduler::class.java) ?: return
+            if (!Settings(ctx).autoStartCharging) {
+                js.cancel(CHARGING_JOB)
+                js.cancel(REARM_JOB)
+                return
+            }
+            if (js.getPendingJob(CHARGING_JOB) == null) {
+                js.schedule(
+                    JobInfo.Builder(CHARGING_JOB, ComponentName(ctx, ChargingJobService::class.java))
+                        .setRequiresCharging(true)
+                        .setPersisted(true)
+                        .build()
+                )
+            }
+            if (js.getPendingJob(REARM_JOB) == null) {
+                js.schedule(
+                    JobInfo.Builder(REARM_JOB, ComponentName(ctx, RearmJobService::class.java))
+                        .setPeriodic(15 * 60_000L)
+                        .setPersisted(true)
+                        .build()
+                )
+            }
         }
-        val charging = JobInfo.Builder(CHARGING_JOB, ComponentName(ctx, ChargingJobService::class.java))
-            .setRequiresCharging(true)
-            .setPersisted(true)
-            .build()
-        js.schedule(charging)
-        val rearm = JobInfo.Builder(REARM_JOB, ComponentName(ctx, RearmJobService::class.java))
-            .setPeriodic(15 * 60_000L)
-            .setPersisted(true)
-            .build()
-        js.schedule(rearm)
     }
 
     /**
@@ -112,8 +125,10 @@ object AutoStart {
 /** Fires when charging starts (persisted job, survives reboot and process death). */
 class ChargingJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
-        if (Settings(this).autoStartCharging && !AutoStart.isSuppressed(this)) {
-            AutoStart.startRecording(this)
+        runCatching {
+            if (Settings(this).autoStartCharging && !AutoStart.isSuppressed(this)) {
+                AutoStart.startRecording(this)
+            }
         }
         // Not re-armed here: re-scheduling while still charging would fire again at once.
         // The service re-arms on unplug; the periodic rearm job covers the other paths.
@@ -126,6 +141,7 @@ class ChargingJobService : JobService() {
 /** Periodic safety net: re-arm the charging job, clear suppression on unplug, catch misses. */
 class RearmJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
+        runCatching {
         if (Settings(this).autoStartCharging) {
             val plugged = AutoStart.isPlugged(this)
             if (!plugged) AutoStart.setSuppressed(this, false)
@@ -133,6 +149,7 @@ class RearmJobService : JobService() {
             if (plugged && !OverlayService.running && !AutoStart.isSuppressed(this)) {
                 AutoStart.startRecording(this)
             }
+        }
         }
         return false
     }
@@ -143,10 +160,12 @@ class RearmJobService : JobService() {
 /** Re-arms the jobs after reboot and starts recording if booted while plugged in. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!Settings(context).autoStartCharging) return
-        AutoStart.setSuppressed(context, false)
-        AutoStart.sync(context)
-        if (AutoStart.isPlugged(context)) AutoStart.startRecording(context)
+        runCatching {
+            if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+            if (!Settings(context).autoStartCharging) return
+            AutoStart.setSuppressed(context, false)
+            AutoStart.sync(context)
+            if (AutoStart.isPlugged(context)) AutoStart.startRecording(context)
+        }
     }
 }
